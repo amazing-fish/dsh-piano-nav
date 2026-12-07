@@ -21,9 +21,12 @@ const snapshot = page => page.evaluate(() => {
     preview: document.querySelector('.smcp-tooltip').textContent,
     visible: !!document.querySelector('.smcp-tooltip-visible'),
     perf: { ...window.__smcpDebug.perf }, clicks: [...window.railFixture.clicks],
-    bars: [...document.querySelectorAll('.smcp-bar')].map(el => ({ key: el.dataset.key,
-      width: parseFloat(el.style.width), painted: el.getBoundingClientRect().width, base: el.classList.contains('smcp-bar-current') ? 24 : 10,
-      transition: getComputedStyle(el).transitionProperty })),
+    bars: [...document.querySelectorAll('.smcp-bar')].map(el => {
+      const match = /scaleX\(([^)]+)\)/.exec(el.style.transform)
+      return { key: el.dataset.key,
+        width: match ? parseFloat(match[1]) * 48 : parseFloat(el.style.width), painted: el.getBoundingClientRect().width, base: el.classList.contains('smcp-bar-current') ? 24 : 10,
+        transition: getComputedStyle(el).transitionProperty }
+    }),
   }
 })
 try {
@@ -65,13 +68,14 @@ try {
         if (fixture === 'collapsed') assert.ok(await page.locator('.smcp-bar[data-collapsed="true"]').count() > 0)
         const pitch = geometry.bars[1].y - geometry.bars[0].y
         const absolute = p => ({ x: geometry.x + p.x, y: geometry.bars[0].y + p.y * pitch })
-        const expected = (p, hitGeometry, renderedBars) => {
+        const expected = (p, hitGeometry, previousBars, renderedBars) => {
           // At an exact row midpoint, the existing rail chooses the earlier row.
           const index = Math.max(0, Math.min(geometry.bars.length - 1, Math.ceil(p.y - .5)))
-          assert.equal(hitGeometry.key, geometry.bars[index].key, 'Y selects the nearest actual key')
+          if (hitGeometry) assert.equal(hitGeometry.key, geometry.bars[index].key, 'Y selects the nearest actual key')
+          const preHitPainted = hitGeometry ? hitGeometry.painted : previousBars[index].painted
           // Capture the DOM paint at hit time: animation can advance after the previous sample.
           // The new Y offset can narrow the key in this frame: both boundaries apply.
-          return p.x <= hitGeometry.painted + 3 && p.x <= renderedBars[index].painted + 3 ? geometry.bars[index].key : null
+          return p.x <= preHitPainted + 3 && p.x <= renderedBars[index].painted + 3 ? geometry.bars[index].key : null
         }
         const plan = xyTrajectory(seed, geometry.bars.length)
         trace.geometry = geometry; trace.steps = plan.steps
@@ -106,11 +110,11 @@ try {
           await page.clock.runFor(step.dt)
           const current = await snapshot(page)
           trace.samples.push({ step: i, selected: current.selected, hitGeometry: current.hitGeometry, widths: current.bars.map(b => +b.painted.toFixed(3)), reads: current.reads })
-          assert.equal(current.selected, expected(last, current.hitGeometry, current.bars), `seed=${seed} step=${i} ${step.phase}: latest X/Y owns selection within the current paint`)
+          assert.equal(current.selected, expected(last, current.hitGeometry, previous.bars, current.bars), `seed=${seed} step=${i} ${step.phase}: latest X/Y owns selection within the current paint`)
           assert.equal(current.visible, current.selected !== null, 'preview visibility agrees with the current hit')
           assert.equal(current.described, current.selectedId, 'accessible target agrees with the current hit')
           assert.deepEqual(current.clicks, [], 'hover trajectories never navigate or expand groups')
-          assert.equal(current.reads, 1, 'one hit geometry read for the final input, including a burst')
+          assert.ok(current.reads <= 1, 'at most one hit geometry read (zero during steady-state pointer follow)')
           assert.ok(current.bars.every(b => b.painted >= b.base - .04 && b.painted <= 48.04), 'paint remains within the finite envelope')
           assert.ok(current.bars.every(b => Math.abs(b.width - b.painted) < .04 && b.transition === 'none'), 'paint follows this frame without stale CSS chasing')
           if (current.selected && current.selected === previous.selected) {

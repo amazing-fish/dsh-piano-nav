@@ -79,7 +79,8 @@ export function attachKeyStrip(ctx: ClientContext, t: Translate<SmContextPianoKe
     const enabled = settings.getSnapshot().enabled
     if (enabled && flow?.isConnected === true && flow.closest('[hidden]') === null) return
     const next = enabled
-      ? [...document.querySelectorAll<HTMLElement>('[data-chat-flow]')].find(el => el.closest('[hidden]') === null)
+      ? [...document.querySelectorAll<HTMLElement>('[data-chat-flow]:not([data-step-process-content])')]
+        .find(el => el.closest('[hidden]') === null && el.parentElement?.closest('[data-chat-flow]') === null)
       : undefined
     if (next === flow) { watchLifecycle(); return }
     stop?.()
@@ -147,6 +148,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   let dirty = DIRTY_ALL
   let binding: SessionBinding | undefined
   let sessionLoadingOlder = false
+  let inheritedHistoryFolded = false
   let sourceStop: (() => void) | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let streamRefresh: ReturnType<typeof setTimeout> | undefined
@@ -183,9 +185,13 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   const pointerWave = createPointerWave()
   const motionPreference = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   let requestedTurn: number | null = null
+  let directBusyTurn: number | null = null
+  let pendingDirectLanding: { turn: number; ticket: number } | null = null
   let failedTurn: number | null = null
   let localFailure = false
   let activation = 0
+  let suppressWaveSchedule = false
+  let lastCssTransitionAt = Number.NEGATIVE_INFINITY
   let nativeReady = false
   let gateMisses = 0
   let nativeActiveTurn: number | null = null
@@ -219,9 +225,13 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   let tooltipKey: string | null = null
   let tooltipPosition: string | null = null
+  let tooltipBadge = ''
+  let tooltipTitle = ''
+  let tooltipBody = ''
   let cachedTooltipWidth = 400
   let cachedTooltipHeight = 150
   const buttons = new Map<string, HTMLButtonElement>()
+  const paintedWidths = new Map<string, number>()
   const perf = { renders: 0, readerSkips: 0, nodeRebuilds: 0, keyedSemanticUpdates: 0, itemRebuilds: 0, turnRebuilds: 0, domReconciles: 0, mappedAnchorRebuilds: 0, railProjections: 0, pointerFrames: 0, hitTests: 0, barWrites: 0 }
   const debug = { mounted: true, bars: 0, total: 0, windowStart: 0, sessionId: undefined as string | undefined, hiddenReason: null as string | null, mode: 'native-fallback', nativeReject: null as string | null, nativeSkip: null as string | null, gateMisses: 0, layout: { left: 0, flowLeft: 0, width: 0, top: 0, root: 'root' as string }, perf,
     questions: () => questionSummary() }
@@ -235,7 +245,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     button.setAttribute(name, value)
     perf.barWrites++
   }
-  const writeStyle = (button: HTMLButtonElement, name: 'top' | 'height' | 'width', value: string): void => {
+  const writeStyle = (button: HTMLButtonElement, name: 'top' | 'height' | 'width' | 'transform', value: string): void => {
     if (button.style[name] === value) return
     button.style[name] = value
     perf.barWrites++
@@ -274,6 +284,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   const fallback = (reason: string): void => {
     activation++; landing.cancel()
+    directBusyTurn = null; pendingDirectLanding = null
     owner.release()
     strip.hidden = true
     closePreview()
@@ -342,6 +353,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
           const anchor = row.dataset.chatAnchorKey
           if (anchor === undefined) continue
           const key = firstItemByAnchor.get(anchor)
+            ?? (row.dataset.chatNodeKey === undefined ? undefined : firstItemByAnchor.get(row.dataset.chatNodeKey))
           if (key === undefined) {
             if (flow.contains(row)) hitAnchoredRow = true
             continue
@@ -389,12 +401,14 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
         assembled: items.filter(interactive).length, visible: visibleSlots.filter(slot => interactive(slot.item)).length },
     }
   }
+  const effectiveBusyTurn = (): number | null => busyTurn ?? directBusyTurn
   const projectSlots = (): RailSlot[] => {
-    const protection = `${busyTurn}:${requestedTurn}:${failedTurn}`
+    const currentBusy = effectiveBusyTurn()
+    const protection = `${currentBusy}:${requestedTurn}:${failedTurn}`
     // Reader position affects highlighting/windowing only, never process grouping.
     if (projectionDirty || projectedProtection !== protection) {
       railSlots = projectRailSlots(items, -1, expandedKeys,
-        new Set([busyTurn, requestedTurn, failedTurn].filter((turn): turn is number => turn !== null)), collapsedKeys)
+        new Set([currentBusy, requestedTurn, failedTurn].filter((turn): turn is number => turn !== null)), collapsedKeys)
       projectionDirty = false; projectedProtection = protection
       perf.railProjections++
     }
@@ -551,10 +565,10 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     }
     return true
   }
-  const refreshKeyedSemantic = (): boolean => {
+  const refreshKeyedSemantic = (): { changed: boolean; inPlaceTurns: Set<number> | null } => {
     const dirtyKeys = [...keyedDirtyKeys]
     keyedDirtyKeys.clear()
-    if (dirtyKeys.length === 0) return false
+    if (dirtyKeys.length === 0) return { changed: false, inPlaceTurns: null }
     const dirtyTurns = new Set<number>()
     let requiresFullSemantic = false
     for (const key of dirtyKeys) {
@@ -603,11 +617,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       for (const turn of dirtyTurns) segmentsByTurn.delete(turn)
       if (rebuildSemanticState()) {
         rebuildItemsFromSegments()
-        return true
+        return { changed: true, inPlaceTurns: null }
       }
-      return false
+      return { changed: false, inPlaceTurns: null }
     }
-    if (dirtyTurns.size === 0) return false
+    if (dirtyTurns.size === 0) return { changed: false, inPlaceTurns: null }
     let rebuildAllItems = false
     for (const turn of dirtyTurns) {
       const keys = turnKeys.get(turn)
@@ -626,9 +640,12 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       if (!replaceTurnItems(turn, nextItems)) rebuildAllItems = true
       perf.keyedSemanticUpdates++
     }
-    if (rebuildAllItems) rebuildItemsFromSegments()
-    else debug.total = items.length
-    return true
+    if (rebuildAllItems) {
+      rebuildItemsFromSegments()
+      return { changed: true, inPlaceTurns: null }
+    }
+    debug.total = items.length
+    return { changed: true, inPlaceTurns: dirtyTurns }
   }
   // `root` is adopted before the host paints, so it is not guaranteed to own a
   // box: a host layer using `display: contents` reports clientWidth 0, an
@@ -676,9 +693,8 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     debug.layout.left = left; debug.layout.flowLeft = flowLeft; debug.layout.width = width; debug.layout.top = top
     debug.layout.root = anchor === root ? 'root' : `ancestor:${anchor.className}`
   }
-  const renderFeedback = (pending: number): void => {
+  const renderTooltip = (pending: number, focusedSlot: RailSlot | undefined): void => {
     const config = settings.getSnapshot()
-    const focusedSlot = slotForKey(selected)
     const focusIndex = focusedSlot?.displayIndex ?? -1
     const focused = selected === null || focusedSlot === undefined ? undefined : itemByKey.get(selected)
     if (focused !== undefined && focusedSlot !== undefined) {
@@ -686,24 +702,26 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       const previewIdentity = `${focused.key}:${collapsed ? focusedSlot.end - focusedSlot.start : 1}:${config.language}`
       const previewChanged = tooltipKey !== previewIdentity
       const contentChanged = previewChanged || (pending & (DIRTY_NODES | DIRTY_KEYED_NODES | DIRTY_TURNS)) !== 0
+      let textChanged = false
       if (contentChanged) {
         tooltipKey = previewIdentity
-        badge.textContent = collapsed ? collapsedCopy(focusedSlot.end - focusedSlot.start) : semanticLabel(focused, config.language)
-        title.textContent = collapsed ? copy('turn', focused.turn) : focused.title
-        body.textContent = collapsed ? '' : focused.preview
+        const nextBadge = collapsed ? collapsedCopy(focusedSlot.end - focusedSlot.start) : semanticLabel(focused, config.language)
+        const nextTitle = collapsed ? copy('turn', focused.turn) : focused.title
+        const nextBody = collapsed ? '' : focused.preview
+        if (tooltipBadge !== nextBadge) { tooltipBadge = nextBadge; badge.textContent = nextBadge; textChanged = true }
+        if (tooltipTitle !== nextTitle) { tooltipTitle = nextTitle; title.textContent = nextTitle; textChanged = true }
+        if (tooltipBody !== nextBody) { tooltipBody = nextBody; body.textContent = nextBody; textChanged = true }
       }
       const nextTooltipPosition = `${left}:${width}:${top}:${visiblePositions[focusIndex]}`
-      if (contentChanged || (pending & DIRTY_LAYOUT) !== 0 || tooltipPosition !== nextTooltipPosition) {
+      if (previewChanged || textChanged || (pending & DIRTY_LAYOUT) !== 0 || tooltipPosition !== nextTooltipPosition) {
         tooltipPosition = nextTooltipPosition
-        if (contentChanged || (pending & DIRTY_LAYOUT) !== 0) {
-          cachedTooltipWidth = tooltip.offsetWidth || 400
-          cachedTooltipHeight = tooltip.offsetHeight || 150
-        }
         const previewWidth = cachedTooltipWidth
         const previewHeight = cachedTooltipHeight
         const rootHeight = areaHeight
-        tooltip.style.left = `${Math.max(8, Math.min(left + 64, width - previewWidth - 8))}px`
-        tooltip.style.top = `${Math.max(8, Math.min(top + visiblePositions[focusIndex] - 48, rootHeight - previewHeight - 8))}px`
+        const nextLeft = `${Math.max(8, Math.min(left + 64, width - previewWidth - 8))}px`
+        const nextTop = `${Math.max(8, Math.min(top + visiblePositions[focusIndex] - 48, rootHeight - previewHeight - 8))}px`
+        if (tooltip.style.left !== nextLeft) tooltip.style.left = nextLeft
+        if (tooltip.style.top !== nextTop) tooltip.style.top = nextTop
       }
       if (!tooltip.classList.contains('smcp-tooltip-visible')) tooltip.classList.add('smcp-tooltip-visible')
       const focusedId = buttons.get(focusedSlot.item.key)!.id
@@ -713,6 +731,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       closePreview()
       if (strip.hasAttribute('aria-activedescendant')) strip.removeAttribute('aria-activedescendant')
     }
+  }
+  const renderFeedback = (pending: number): void => {
+    const focusedSlot = slotForKey(selected)
+    const focusIndex = focusedSlot?.displayIndex ?? -1
+    renderTooltip(pending, focusedSlot)
     // Only amplitude eases on entry/exit. Y continues to follow the latest
     // sample directly; retirement has no semantic selection or click lease.
     const wave = pointerWave.sample(window.performance.now(), motionPreference?.matches)
@@ -722,18 +745,34 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     if (strip.classList.contains('smcp-pointer-follow') !== followingPointer) strip.classList.toggle('smcp-pointer-follow', followingPointer)
     // Also suppress CSS chasing on the final fade frame. The next non-pointer
     // render restores normal keyboard/reader transitions from the settled width.
-    strip.classList.toggle('smcp-pointer-frame', pending === DIRTY_POINTER || wave.moving)
+    const pointerFrame = pending === DIRTY_POINTER || (followingPointer && (pending & DIRTY_POINTER) !== 0) || wave.moving
+    if (strip.classList.contains('smcp-pointer-frame') !== pointerFrame) strip.classList.toggle('smcp-pointer-frame', pointerFrame)
     const waveCenter = followingPointer ? focusIndex + pointerOffset!
       : focusedSlot !== undefined ? focusIndex
       : waveSlot === undefined ? null : waveSlot.displayIndex + (wave.anchor?.offset ?? 0)
     const strength = followingPointer || focusedSlot === undefined ? wave.strength : 1
+    const cssAnimated = !followingPointer && !pointerFrame
+    let anyBarChanged = false
     visibleSlots.forEach(slot => {
       const button = buttons.get(slot.item.key)
       if (button === undefined) return
       writeClass(button, 'smcp-bar-hover', slot === focusedSlot)
-      writeStyle(button, 'width', `${barWidth(slot.item, slot.displayIndex, waveCenter, strength)}px`)
+      const w = barWidth(slot.item, slot.displayIndex, waveCenter, strength)
+      const prevW = paintedWidths.get(slot.item.key)
+      if (prevW !== undefined && Math.abs(prevW - w) > 0.01) anyBarChanged = true
+      paintedWidths.set(slot.item.key, w)
+      writeStyle(button, 'transform', `scaleX(${w / 48})`)
     })
-    if (wave.moving && waveSlot !== undefined) schedule(DIRTY_POINTER)
+    if (cssAnimated && anyBarChanged) lastCssTransitionAt = window.performance.now()
+    if (!suppressWaveSchedule && wave.moving && waveSlot !== undefined) schedule(DIRTY_POINTER)
+  }
+  const readInheritedFolded = (conversation: ReturnType<ClientContext['uiConversation']['binding']> | undefined): boolean => {
+    const snap = (conversation as { snapshot?: { getSnapshot(): { inheritedHistoryFolded?: boolean } } } | undefined)?.snapshot?.getSnapshot()
+    return snap?.inheritedHistoryFolded === true
+  }
+  const canLoadDirectly = (turn: number): boolean => {
+    if (typeof binding?.session?.loadThrough !== 'function') return false
+    return turnByNumber.get(turn)?.anchor.kind === 'unloaded'
   }
   const turnsEqual = (a: readonly NavigationTurn[], b: readonly NavigationTurn[]): boolean => {
     if (a.length !== b.length) return false
@@ -756,9 +795,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     }
     let turnsChanged = false
     if ((pending & DIRTY_TURNS) !== 0) {
-      const snapshot = binding === undefined ? undefined : ctx.uiConversation.binding(binding).target('chat').getSnapshot()
+      const conversation = binding === undefined ? undefined : ctx.uiConversation.binding(binding)
+      const snapshot = conversation?.target('chat').getSnapshot()
       const loaded = snapshot?.navigation.items() ?? []
-      const outline = binding?.session.projections.faceOf('turnOutline').getSnapshot()
+      inheritedHistoryFolded = readInheritedFolded(conversation)
+      const outline = inheritedHistoryFolded ? undefined : binding?.session.projections.faceOf('turnOutline').getSnapshot()
       const nextTurns = mergeNavigationTurns(loaded, outline)
       if (!turnsEqual(turns, nextTurns)) {
         turns = nextTurns
@@ -769,8 +810,13 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     }
     let nodesChanged = false
     let keyedChanged = false
+    let inPlaceTurns: Set<number> | null = null
     if ((pending & DIRTY_NODES) !== 0) nodesChanged = rebuildSemanticState()
-    else if ((pending & DIRTY_KEYED_NODES) !== 0) keyedChanged = refreshKeyedSemantic()
+    else if ((pending & DIRTY_KEYED_NODES) !== 0) {
+      const keyed = refreshKeyedSemantic()
+      keyedChanged = keyed.changed
+      inPlaceTurns = keyed.inPlaceTurns
+    }
     // Non-semantic updates (e.g., streaming bash/file tool calls) leave turns and
     // Piano keys untouched; skip full rendering when nothing else is dirty, while
     // preserving explicit pointer/view requests coalesced into the same frame.
@@ -786,6 +832,33 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       }
       return
     }
+    // In-place keyed streaming text updates leave rail geometry, slot grouping,
+    // and bar transforms unchanged. Update only affected aria-labels and an
+    // actively previewed tooltip instead of running a full rail render.
+    if (keyedChanged && !turnsChanged && !nodesChanged && !projectionDirty && inPlaceTurns !== null
+      && debug.mode === 'piano' && nativeReady && !strip.hidden
+      && (pending & (DIRTY_NAV | DIRTY_ROWS | DIRTY_ITEMS | DIRTY_LAYOUT | DIRTY_NATIVE_STATE | DIRTY_READER | DIRTY_VIEW)) === 0) {
+      perf.renders++
+      const config = settings.getSnapshot()
+      for (const slot of visibleSlots) {
+        if (!inPlaceTurns.has(slot.item.turn)) continue
+        const button = buttons.get(slot.item.key)
+        if (button === undefined) continue
+        const collapsed = slot.end - slot.start > 1
+        writeAttr(button, 'aria-label', collapsed ? collapsedCopy(slot.end - slot.start) : `${copy('turn', slot.item.turn)} · ${semanticLabel(slot.item, config.language)}: ${slot.item.title}`)
+      }
+      if ((pending & DIRTY_POINTER) !== 0) {
+        applyPointer()
+        renderFeedback(DIRTY_POINTER | DIRTY_KEYED_NODES)
+        perf.pointerFrames++
+      } else if (selected !== null) {
+        const focusedSlot = slotForKey(selected)
+        if (focusedSlot !== undefined && inPlaceTurns.has(focusedSlot.item.turn)) {
+          renderTooltip(DIRTY_KEYED_NODES, focusedSlot)
+        }
+      }
+      return
+    }
     perf.renders++
     if ((pending & DIRTY_ROWS) !== 0) owner.refreshRows()
     if ((pending & (DIRTY_NAV | DIRTY_ROWS)) !== 0 || turnsChanged) {
@@ -793,6 +866,20 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       perf.domReconciles++
     }
     if (nodesChanged || turnsChanged || (pending & (DIRTY_ROWS | DIRTY_ITEMS)) !== 0) rebuildItemsFromSegments()
+    if (pendingDirectLanding !== null && pendingDirectLanding.ticket === activation) {
+      const pendingDest = turnByNumber.get(pendingDirectLanding.turn)
+      if (pendingDest?.anchor.kind === 'loaded') {
+        if (owner.alignAnchor(pendingDest.anchor.key)) {
+          pendingDirectLanding = null
+          directBusyTurn = null
+          requestedTurn = null
+          failedTurn = null
+        }
+      } else if (directBusyTurn === null && !sessionLoadingOlder) {
+        pendingDirectLanding = null
+      }
+    }
+    const prevNativeActiveTurn = nativeActiveTurn
     if ((pending & (DIRTY_NATIVE_STATE | DIRTY_NAV | DIRTY_ROWS)) !== 0 || turnsChanged) {
       busyTurn = owner.busy()
       nativeActiveTurn = owner.active()
@@ -833,15 +920,19 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       active = nextActive
     }
     const config = settings.getSnapshot()
+    const activeBusyTurn = effectiveBusyTurn()
     const loadedBusy = sessionLoadingOlder
-    if (requestedTurn !== null && busyTurn === null && !loadedBusy) {
+    if (requestedTurn !== null && activeBusyTurn === null && !loadedBusy) {
       const destination = turnByNumber.get(requestedTurn)
       failedTurn = destination?.anchor.kind === 'unloaded' ? requestedTurn : null
       requestedTurn = null
     }
-    if (!readerOnly) active = readingKey() ?? `turn:${nativeActiveTurn ?? turns.at(-1)?.turn}`
+    const needsReader = (pending & (DIRTY_READER | DIRTY_ROWS | DIRTY_LAYOUT | DIRTY_TURNS | DIRTY_NODES | DIRTY_ITEMS)) !== 0
+      || nativeActiveTurn !== prevNativeActiveTurn
+      || active === null || !itemByKey.has(active)
+    if (!readerOnly && needsReader) active = readingKey() ?? `turn:${nativeActiveTurn ?? turns.at(-1)?.turn}`
     if (selected !== null && !itemByKey.has(selected)) selected = null
-    const centerKey = selected !== null && (document.activeElement === strip || pointerInside || busyTurn !== null) ? selected : active
+    const centerKey = selected !== null && (document.activeElement === strip || pointerInside || activeBusyTurn !== null) ? selected : active
     const center = Math.max(0, centerKey === null ? 0 : itemIndexByKey.get(centerKey) ?? 0)
     for (const key of expandedKeys) if (!itemByKey.has(key)) { expandedKeys.delete(key); projectionDirty = true }
     railSlots = projectSlots()
@@ -860,7 +951,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     if (strip.style.height !== stripHeight) strip.style.height = stripHeight
     visiblePositions = stackPositions(visibleSlots.length, height, config.keyGap, config.keyHeight)
     const retained = new Set(visibleSlots.map(slot => slot.item.key))
-    for (const [key, button] of buttons) if (!retained.has(key)) { button.remove(); buttons.delete(key) }
+    for (const [key, button] of buttons) if (!retained.has(key)) { button.remove(); buttons.delete(key); paintedWidths.delete(key) }
     applyPointer()
     visibleSlots.forEach(slot => {
       const { item, displayIndex: index } = slot
@@ -879,11 +970,10 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       writeData(button, 'collapsed', String(collapsed))
       writeData(button, 'count', String(slot.end - slot.start))
       writeData(button, 'unloaded', String(!collapsed && item.anchorKey === null))
-      // A turn that needs the official load action but whose button is
-      // currently virtualized out of the native window cannot be activated;
-      // direct button activation is disabled; geometry clicks and keyboard
-      // still retire disclosure in activate() without attempting navigation.
-      const navBlocked = !collapsed && item.anchorKey === null && !owner.hasButton(item.turn)
+      // A turn that needs history loading is actionable through its native button
+      // when mounted, or directly through the public session.loadThrough(seq) API
+      // when native TurnNavigator virtualization omits its button.
+      const navBlocked = !collapsed && item.anchorKey === null && !owner.hasButton(item.turn) && !canLoadDirectly(item.turn)
       if (navBlocked !== button.hasAttribute('disabled')) {
         if (navBlocked) button.setAttribute('disabled', '')
         else button.removeAttribute('disabled')
@@ -893,14 +983,15 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       if (collapsed) writeAttr(button, 'aria-expanded', 'false')
       else if (button.hasAttribute('aria-expanded')) { button.removeAttribute('aria-expanded'); perf.barWrites++ }
       writeAttr(button, 'aria-current', String(item.key === activeSlotKey))
-      writeAttr(button, 'aria-busy', String(item.turn === busyTurn))
+      writeAttr(button, 'aria-busy', String(item.turn === activeBusyTurn))
       writeClass(button, 'smcp-bar-current', item.key === activeSlotKey)
       writeStyle(button, 'top', `${visiblePositions[index] - config.keyHeight / 2}px`)
       writeStyle(button, 'height', `${config.keyHeight}px`)
     })
     renderFeedback(pending)
-    status.textContent = localFailure ? landingFailure(config.language)
-      : busyTurn !== null ? copy('loading', busyTurn) : failedTurn !== null ? copy('failed', failedTurn) : ''
+    const nextStatus = localFailure ? landingFailure(config.language)
+      : activeBusyTurn !== null ? copy('loading', activeBusyTurn) : failedTurn !== null ? copy('failed', failedTurn) : ''
+    if (status.textContent !== nextStatus) status.textContent = nextStatus
     if (strip.hidden) strip.hidden = false
     owner.claim()
     debug.mode = 'piano'; debug.hiddenReason = null; debug.nativeReject = null; debug.nativeSkip = owner.lastSkip; debug.bars = visibleSlots.length; debug.windowStart = windowStart
@@ -920,7 +1011,8 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     clearExpansion()
     collapsedKeys.clear(); projectionDirty = true
     sessionLoadingOlder = next?.session.getSnapshot().loadingOlder ?? false
-    requestedTurn = failedTurn = null; localFailure = false
+    inheritedHistoryFolded = false
+    requestedTurn = directBusyTurn = failedTurn = null; pendingDirectLanding = null; localFailure = false
     debug.sessionId = id === undefined ? undefined : String(id)
     if (retry !== undefined) clearTimeout(retry)
     retry = undefined
@@ -929,12 +1021,14 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       questionKeys = new Map(); nodeByKey.clear(); nodeIndexByKey.clear(); turnKeys.clear(); turnNodesByTurn.clear(); segmentsByTurn.clear(); turnByNumber.clear(); turnItemRanges.clear()
       itemByKey.clear(); itemIndexByKey.clear(); firstItemByAnchor.clear()
       for (const button of buttons.values()) button.remove()
-      buttons.clear()
+      buttons.clear(); paintedWidths.clear()
       if (id !== undefined && retries++ < 20) retry = setTimeout(() => { retry = undefined; bind() }, 300)
       schedule(DIRTY_ALL); return
     }
     retries = 0
-    const target = ctx.uiConversation.binding(next).target('chat')
+    const conversation = ctx.uiConversation.binding(next)
+    const target = conversation.target('chat')
+    inheritedHistoryFolded = readInheritedFolded(conversation)
     const stops: (() => void)[] = []
     try {
       stops.push(observeChatNodes(target, (value, change, dirtyKeys) => {
@@ -953,6 +1047,15 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
         lastStreamSemanticAt = window.performance.now()
         schedule(DIRTY_NODES | DIRTY_TURNS | carry)
       }))
+      const conversationSnapshot = (conversation as { snapshot?: { subscribe(listener: () => void): () => void; getSnapshot(): { inheritedHistoryFolded?: boolean } } }).snapshot
+      if (conversationSnapshot !== undefined) {
+        stops.push(conversationSnapshot.subscribe(() => {
+          const nextFolded = conversationSnapshot.getSnapshot()?.inheritedHistoryFolded === true
+          if (nextFolded === inheritedHistoryFolded) return
+          inheritedHistoryFolded = nextFolded
+          schedule(DIRTY_TURNS | DIRTY_NATIVE_STATE | DIRTY_VIEW)
+        }))
+      }
       stops.push(next.session.projections.faceOf('turnOutline').subscribe(() => schedule(DIRTY_TURNS | DIRTY_NATIVE_STATE | DIRTY_VIEW)))
       sessionLoadingOlder = next.session.getSnapshot().loadingOlder ?? false
       stops.push(next.session.subscribe(() => {
@@ -968,21 +1071,84 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     }
     schedule(DIRTY_ALL)
   }
+  const anchorBrowseAfterActivation = (item: PianoItem, clickedSlot: RailSlot | undefined, wasExpanded: boolean, stayInExpansion: boolean): void => {
+    if (stayInExpansion) {
+      browseStart ??= items[windowStart]?.key ?? null
+      return
+    }
+    if (wasExpanded && clickedSlot !== undefined) {
+      const nextSlots = projectSlots()
+      const itemSlot = railSlotIndex(nextSlots, itemIndexByKey.get(item.key) ?? -1)
+      if (itemSlot >= 0) {
+        const maxWindowStart = Math.max(0, nextSlots.length - capacity)
+        const start = Math.max(0, Math.min(maxWindowStart, itemSlot - clickedSlot.displayIndex))
+        browseStart = nextSlots[start]?.item.key ?? null
+        return
+      }
+    }
+    if (pointerInside && clickedSlot !== undefined) {
+      browseStart ??= items[windowStart]?.key ?? null
+      return
+    }
+    browseStart = null
+  }
   const activate = (item: PianoItem | undefined): void => {
     if (item === undefined || !nativeReady || strip.hidden) return
+    const clickedSlot = slotForKey(item.key)
+    const wasExpanded = expandedKeys.size > 0
+    const stayInExpansion = expandedKeys.has(item.key)
     // A disclosed group is a navigation list: moving between its members
     // must preserve it. Other semantic/history keys still retire the group.
-    if (!expandedKeys.has(item.key)) clearExpansion()
-    // An unloaded turn whose official load button is virtualized out has no
-    // runnable action this frame (no button to click, no row to scroll to).
-    // Retire disclosure even when the strip's geometry click or keyboard
-    // reaches a disabled key, but never attempt an unavailable native action.
-    // Reconcile re-enables navigation once the official button returns.
-    if (item.anchorKey === null && !owner.hasButton(item.turn)) { schedule(DIRTY_VIEW); return }
+    if (!stayInExpansion) clearExpansion()
+    // When native TurnNavigator virtualization omits an unloaded turn's button,
+    // use the public session.loadThrough(seq) contract to page history directly
+    // and align once the turn materializes. Only disable/skip if the session
+    // host provides neither a native button nor loadThrough.
+    if (item.anchorKey === null && !owner.hasButton(item.turn)) {
+      const turn = turnByNumber.get(item.turn)
+      const session = binding?.session
+      const loadThrough = session?.loadThrough
+      if (turn?.anchor.kind !== 'unloaded' || session === undefined || typeof loadThrough !== 'function') {
+        schedule(DIRTY_VIEW)
+        return
+      }
+      const ticket = ++activation
+      landing.cancel()
+      owner.cancel()
+      failedTurn = null; localFailure = false
+      requestedTurn = item.turn
+      directBusyTurn = item.turn
+      pendingDirectLanding = { turn: item.turn, ticket }
+      selected = item.key; active = item.key
+      anchorBrowseAfterActivation(item, clickedSlot, wasExpanded, stayInExpansion)
+      strip.focus({ preventScroll: true })
+      schedule(DIRTY_NATIVE_STATE | DIRTY_VIEW)
+      const seq = turn.anchor.seq as Parameters<typeof loadThrough>[0]
+      void new Promise<void>(resolve => {
+        resolve(loadThrough.call(session, seq))
+      }).then(
+        () => {
+          if (!alive || ticket !== activation) return
+          directBusyTurn = null
+          schedule(DIRTY_TURNS | DIRTY_ROWS | DIRTY_NATIVE_STATE | DIRTY_VIEW)
+        },
+        () => {
+          if (!alive || ticket !== activation) return
+          directBusyTurn = null
+          pendingDirectLanding = null
+          requestedTurn = null
+          failedTurn = item.turn
+          schedule(DIRTY_NATIVE_STATE | DIRTY_VIEW)
+        },
+      )
+      return
+    }
     const ticket = ++activation
+    directBusyTurn = null; pendingDirectLanding = null
     failedTurn = null; localFailure = false
     requestedTurn = item.anchorKey === null ? item.turn : null
-    selected = item.key; active = item.key; browseStart = null
+    selected = item.key; active = item.key
+    anchorBrowseAfterActivation(item, clickedSlot, wasExpanded, stayInExpansion)
     strip.focus({ preventScroll: true })
     void landing.navigate(item).then(ok => {
       if (!alive || ticket !== activation || ok === undefined) return
@@ -1019,12 +1185,13 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     // Hidden members must not leave a tall invisible click/hover region.
     if (Math.abs(clientY - stripViewportTop - visiblePositions[index]) > settings.getSnapshot().keyGap / 2) return null
     const item = slot.item
-    // Geometry is read once per pointer frame. A keyboard transition or finite
-    // pointer envelope can be between widths: targets never authorize clicks.
+    // Steady-state pointer frames already know exact painted widths without
+    // forcing a layout read; only sample the DOM when entering mid-transition
+    // after a reader/keyboard CSS transform animation.
     const button = buttons.get(item.key)
-    const painted = button === undefined
-      ? baseWidth(item)
-      : button.getBoundingClientRect().width
+    const painted = button !== undefined && !pointerInside && window.performance.now() - lastCssTransitionAt < 120
+      ? button.getBoundingClientRect().width
+      : paintedWidths.get(item.key) ?? baseWidth(item)
     const x = clientX - stripViewportLeft
     return x >= -BAR_HIT_TOLERANCE && x <= painted + BAR_HIT_TOLERANCE ? { index, painted } : null
   }
@@ -1083,6 +1250,8 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     if (slot === undefined) return
     clearPointer()
     if (slot.end - slot.start > 1) {
+      const clickedDisplayIndex = slot.displayIndex
+      const groupLen = slot.end - slot.start
       clearExpansion()
       for (let index = slot.start; index < slot.end; index++) {
         const member = items[index].key
@@ -1094,8 +1263,12 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       activate(items[slot.start])
       const nextSlots = projectSlots()
       const runStart = railSlotIndex(nextSlots, slot.start)
-      const count = Math.min(capacity, slot.end - slot.start)
-      const start = Math.max(0, Math.min(nextSlots.length - capacity, runStart - Math.floor((capacity - count) / 2)))
+      const maxWindowStart = Math.max(0, nextSlots.length - capacity)
+      // Anchor the expanded group's first member at the clicked slot position,
+      // shifting upward only as much as needed to fit the disclosed members.
+      const anchoredStart = runStart - clickedDisplayIndex
+      const minStartToFit = runStart + Math.min(groupLen, capacity) - capacity
+      const start = Math.max(0, Math.min(maxWindowStart, Math.max(anchoredStart, minStartToFit)))
       browseStart = nextSlots[start]?.item.key ?? null
       schedule(DIRTY_VIEW)
       return
@@ -1105,7 +1278,13 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   const click = (event: MouseEvent): void => {
     // A click can arrive before the queued pointer/layout frame. Resolve
     // geometry only after that frame, just as engage resolves slot identity.
-    if (frame !== 0) { window.cancelAnimationFrame(frame); frame = 0; flushRender() }
+    // Suppress pointer-wave rescheduling during this flush so engage() does not
+    // trigger a redundant second synchronous render in the same click handler.
+    if (frame !== 0) {
+      window.cancelAnimationFrame(frame); frame = 0
+      suppressWaveSchedule = true
+      try { flushRender() } finally { suppressWaveSchedule = false }
+    }
     const key = (event.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key
     if (key !== undefined) { engage(key); return }
     const hit = keyHitAt(event.clientX, event.clientY)
@@ -1123,6 +1302,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   const cancelLocal = (): void => {
     activation++; landing.cancel()
+    directBusyTurn = null; pendingDirectLanding = null
     requestedTurn = failedTurn = null; localFailure = false; schedule(DIRTY_NATIVE_STATE | DIRTY_VIEW)
   }
   const cancel = (): void => { cancelLocal(); owner.cancel() }
@@ -1225,13 +1405,39 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     for (const record of records) {
       const target = record.target instanceof window.Element ? record.target as HTMLElement : null
       if (target === null) continue
-      if (target.hasAttribute('data-chat-anchor-key') || target.dataset.turnProcessHidden === 'true') {
+      if (target.hasAttribute('data-chat-anchor-key')
+        || target.dataset.turnProcessHidden === 'true'
+        || target.hasAttribute('data-chat-group-key')
+        || target.hasAttribute('data-step-process-body')) {
         schedule(DIRTY_ROWS | DIRTY_VIEW)
         return
       }
     }
   })
   flowHiddenDom.observe(flow, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
+  // DSH 0.2.3+ wraps ChatNodeSeat/ChatGroupSeat items inside a direct
+  // [data-slot="conversation.chat.flow"] container under [data-chat-flow].
+  // Observe that direct child list too so streaming/paging seat mutations still
+  // trigger DIRTY_ROWS without subtree-observing Markdown message churn.
+  let flowSlot: HTMLElement | null = null
+  const flowSlotDom = new MutationObserver(records => {
+    let flags = 0
+    for (const record of records) flags |= childListDirtyFlags(record)
+    if (flags !== 0) schedule(flags | DIRTY_VIEW)
+  })
+  const syncFlowSlotObserver = (): void => {
+    let next: HTMLElement | null = null
+    for (let child = flow.firstElementChild; child !== null; child = child.nextElementSibling) {
+      if (child.getAttribute('data-slot') === 'conversation.chat.flow') {
+        next = child as HTMLElement
+        break
+      }
+    }
+    if (next === flowSlot) return
+    flowSlotDom.disconnect()
+    flowSlot = next
+    if (flowSlot !== null) flowSlotDom.observe(flowSlot, { childList: true })
+  }
   // Rebind first: when the observed slot swaps in a new nav, keep watching the
   // live surface instead of the detached one.
   const nativeStructureDom = new MutationObserver(() => {
@@ -1274,15 +1480,21 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   const structureDom = new MutationObserver(records => {
     let flags = 0
-    for (const record of records) flags |= childListDirtyFlags(record)
+    let flowMutated = false
+    for (const record of records) {
+      if (record.target === flow) flowMutated = true
+      flags |= childListDirtyFlags(record)
+    }
+    if (flowMutated) syncFlowSlotObserver()
     if (flags === 0) return
     if ((flags & DIRTY_NAV) !== 0) syncNativeSurfaceObserver()
     schedule(flags | DIRTY_VIEW)
   })
   // Official ChatView renders ChatNodeSeat wrappers as direct children of
-  // [data-chat-flow]. Watching only that structural boundary avoids every
-  // Markdown/token childList mutation inside a message body.
+  // [data-chat-flow] (0.2.0) or [data-slot="conversation.chat.flow"] (0.2.3+).
+  // Watching only those structural boundaries avoids Markdown/token body churn.
   structureDom.observe(flow, { childList: true })
+  syncFlowSlotObserver()
   structureDom.observe(nativeScope, { childList: true })
   // Official ChatView places TurnNavigator beside the flow in this nested
   // container. Watch it even before the first nav or after the old one unmounts.
@@ -1298,7 +1510,19 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     // Expanding/streaming messages only grow `flow` vertically, which never
     // changes rail geometry (`measureLayout` reads `flow`'s horizontal box only).
     let needsLayout = entries.length === 0
+    let tooltipResized = false
     for (const entry of entries) {
+      if (entry.target === tooltip) {
+        const box = entry.borderBoxSize?.[0]
+        const nextW = box?.inlineSize ?? entry.contentRect?.width
+        const nextH = box?.blockSize ?? entry.contentRect?.height
+        const wChanged = nextW !== undefined && nextW > 0 && Math.abs(nextW - cachedTooltipWidth) >= 1
+        const hChanged = nextH !== undefined && nextH > 0 && Math.abs(nextH - cachedTooltipHeight) >= 1
+        if (wChanged) cachedTooltipWidth = nextW
+        if (hChanged) cachedTooltipHeight = nextH
+        if ((wChanged || hChanged) && tooltip.classList.contains('smcp-tooltip-visible')) tooltipResized = true
+        continue
+      }
       if (entry.target !== flow) { needsLayout = true; continue }
       const nextWidth = entry.contentRect?.width
       if (nextWidth === undefined || lastObservedFlowWidth === null || Math.abs(nextWidth - lastObservedFlowWidth) >= 0.5) {
@@ -1306,9 +1530,14 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
         needsLayout = true
       }
     }
-    if (needsLayout) schedule(DIRTY_LAYOUT | DIRTY_VIEW)
+    if (tooltipResized) {
+      tooltipPosition = null
+      schedule(needsLayout ? (DIRTY_LAYOUT | DIRTY_VIEW) : DIRTY_VIEW)
+    } else if (needsLayout) {
+      schedule(DIRTY_LAYOUT | DIRTY_VIEW)
+    }
   })
-  resize?.observe(root); resize?.observe(flow); resize?.observe(scrollport)
+  resize?.observe(root); resize?.observe(flow); resize?.observe(scrollport); resize?.observe(tooltip)
   if (composerSeat !== null) resize?.observe(composerSeat)
   strip.addEventListener('pointermove', pointerMove); strip.addEventListener('pointerleave', pointerLeave)
   strip.addEventListener('blur', clearHover)
@@ -1334,10 +1563,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   const dispose = (): void => {
     if (!alive) return
     alive = false; activation++; landing.cancel()
+    directBusyTurn = null; pendingDirectLanding = null; paintedWidths.clear()
     clearPointer()
     motionPreference?.removeEventListener?.('change', motionChanged)
     if (binding?.session.sessionId === selection.getSnapshot()) owner.cancel()
-    owner.release(); sourceStop?.(); listStop(); selectedStop(); settingsStop(); structureDom.disconnect(); nativeStructureDom.disconnect(); nativeAttributeDom.disconnect(); flowHiddenDom.disconnect(); composerDom?.disconnect(); resize?.disconnect()
+    owner.release(); sourceStop?.(); listStop(); selectedStop(); settingsStop(); structureDom.disconnect(); flowSlotDom.disconnect(); nativeStructureDom.disconnect(); nativeAttributeDom.disconnect(); flowHiddenDom.disconnect(); composerDom?.disconnect(); resize?.disconnect()
     if (retry !== undefined) clearTimeout(retry)
     clearStreamRefresh(true)
     if (frame !== 0) window.cancelAnimationFrame(frame)

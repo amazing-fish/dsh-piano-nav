@@ -152,8 +152,8 @@ try {
     await page.clock.runFor(16)
     const acquisition = await page.evaluate(() => {
       const bar = document.querySelector('.smcp-bar-current')
-      const transition = bar.getAnimations().find(a => a.transitionProperty === 'width')
-      if (!transition) throw Error('reader change must create a real native width transition')
+      const transition = bar.getAnimations().find(a => a.transitionProperty === 'transform')
+      if (!transition) throw Error('reader change must create a real native transform transition')
       transition.pause(); transition.currentTime = 12
       const box = bar.getBoundingClientRect()
       return { key: bar.dataset.key, painted: box.width, x: box.x + 1, y: box.y + box.height / 2 }

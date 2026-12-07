@@ -47,8 +47,49 @@ process.setAttribute('hidden', 'until-found')
 const supersededOutput = landing.navigate(output)
 assert.equal(await landing.navigate({ ...question, kind: 'final', anchorKey: 'final1' }), true)
 assert.equal(await supersededOutput, undefined)
+// DSH 0.2.3+ ChatGroupSeat wraps process steps in [data-chat-group-key] +
+// [data-step-process-body] hidden="until-found" (without data-turn-process-hidden)
+// and splits grouped nodes onto JSON anchor keys with canonical data-chat-node-key.
+const groupSeat = document.createElement('div')
+groupSeat.dataset.chatGroupKey = 'step-process:turn1'
+groupSeat.setAttribute('hidden', 'until-found')
+const groupBody = document.createElement('div')
+groupBody.dataset.stepProcessBody = ''
+groupBody.setAttribute('hidden', 'until-found')
+const groupFlow = document.createElement('div')
+groupFlow.dataset.stepProcessContent = ''
+groupFlow.dataset.chatFlow = ''
+const groupedReasoning = document.createElement('article')
+groupedReasoning.dataset.chatAnchorKey = '["step-process:turn1","a1","reasoning"]'
+groupedReasoning.dataset.chatNodeKey = 'a1'
+groupedReasoning.dataset.chatGroupPart = 'reasoning'
+const groupedResponse = document.createElement('article')
+groupedResponse.dataset.chatAnchorKey = '["step-process:turn1","a1","response"]'
+groupedResponse.dataset.chatNodeKey = 'a1'
+groupedResponse.dataset.chatGroupPart = 'response'
+groupFlow.append(groupedReasoning, groupedResponse)
+groupBody.append(groupFlow)
+groupSeat.append(groupBody)
+flow.append(groupSeat)
+let groupReveals = 0, bodyReveals = 0
+groupSeat.addEventListener('beforematch', () => { groupReveals++; groupSeat.removeAttribute('hidden') })
+groupBody.addEventListener('beforematch', () => { bodyReveals++; groupBody.removeAttribute('hidden') })
+landing.refresh()
+assert.equal(landing.canReveal('a1'), true, 'ChatGroupSeat split node key must be revealable')
+assert.equal(await landing.navigate({ ...question, kind: 'output', anchorKey: 'a1' }), true)
+assert.equal(groupReveals, 1); assert.equal(bodyReveals, 1)
+assert.equal(groupSeat.hasAttribute('hidden'), false); assert.equal(groupBody.hasAttribute('hidden'), false)
+// Private hidden="until-found" without official process attributes stays blocked.
+const privateHidden = document.createElement('div')
+privateHidden.setAttribute('hidden', 'until-found')
+const privateRow = document.createElement('article')
+privateRow.dataset.chatAnchorKey = 'private1'
+privateHidden.append(privateRow); flow.append(privateHidden)
+landing.refresh()
+assert.equal(landing.canReveal('private1'), false)
+assert.equal(await landing.navigate({ ...question, kind: 'output', anchorKey: 'private1' }), false)
 landing.cancel(); dom.window.close()
-console.log('semantic DOM: reveal, disclosure, repeat visit, privacy, cancellation, supersession and missing-anchor checks passed')
+console.log('semantic DOM: reveal, disclosure, repeat visit, privacy, cancellation, supersession, ChatGroupSeat and missing-anchor checks passed')
 
 // Exercise the real strip and native owner together, with aria-busy deliberately
 // left stale until the next publication. One reader event must not click twice.
