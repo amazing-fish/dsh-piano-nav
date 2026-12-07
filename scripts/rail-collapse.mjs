@@ -429,6 +429,7 @@ await check('disabled history geometry click and keyboard retire expansion witho
   const loadCalls = []
   let resolveLoad = null
   let rejectNext = false
+  let throwSyncNext = false
   await check('virtualized-out unloaded turns load via session.loadThrough(seq) and align on materialization', async ({ bars, settle, native, target, flow, scroll, nodeMap, data, document }) => {
     native.querySelector('[aria-label="Load 2"]').remove(); await settle()
     const turn2 = () => bars().find(b => b.dataset.key === 'turn:2')
@@ -450,7 +451,7 @@ await check('disabled history geometry click and keyboard retire expansion witho
     assert.equal(turn2().getAttribute('aria-busy'), 'false')
     assert.equal(turn2().dataset.unloaded, 'false')
     assert.equal(scroll.scrollTop, 440 - 24, 'aligned to newly materialized turn row')
-    // Rejection on another unloaded turn reports retry state cleanly.
+    // Rejection and synchronous throw on an unloaded turn both clear busy state and report retry cleanly.
     rejectNext = true
     row.remove()
     const unloadNav = data.navigation.filter(item => item.turn !== 2)
@@ -459,10 +460,15 @@ await check('disabled history geometry click and keyboard retire expansion witho
     turn2().click(); await settle()
     assert.equal(turn2().getAttribute('aria-busy'), 'false')
     assert.match(document.querySelector('.smcp-navigation-status').textContent, /Turn 2 was not loaded/)
+    throwSyncNext = true
+    turn2().click(); await settle()
+    assert.equal(turn2().getAttribute('aria-busy'), 'false')
+    assert.match(document.querySelector('.smcp-navigation-status').textContent, /Turn 2 was not loaded/)
   }, false, {
     processCount: 3,
     loadThrough: seq => {
       loadCalls.push(seq)
+      if (throwSyncNext) { throwSyncNext = false; throw new Error('sync invalid seq') }
       if (rejectNext) return Promise.reject(new Error('network'))
       return new Promise(resolve => { resolveLoad = resolve })
     },

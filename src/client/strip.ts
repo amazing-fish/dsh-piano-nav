@@ -1123,7 +1123,10 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       anchorBrowseAfterActivation(item, clickedSlot, wasExpanded, stayInExpansion)
       strip.focus({ preventScroll: true })
       schedule(DIRTY_NATIVE_STATE | DIRTY_VIEW)
-      void Promise.resolve(loadThrough.call(session, turn.anchor.seq as Parameters<typeof loadThrough>[0])).then(
+      const seq = turn.anchor.seq as Parameters<typeof loadThrough>[0]
+      void new Promise<void>(resolve => {
+        resolve(loadThrough.call(session, seq))
+      }).then(
         () => {
           if (!alive || ticket !== activation) return
           directBusyTurn = null
