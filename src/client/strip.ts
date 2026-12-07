@@ -20,6 +20,7 @@ import type { SmContextPianoKey } from './locales.ts'
 import type { PianoSelectedSessionSource } from './session-probe.tsx'
 import { syncPalette } from '../core/colors.ts'
 import { createPointerWave } from './pointer-wave.ts'
+import { createWheelBrowse } from './wheel-browse.ts'
 import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_SOURCE, railHeight } from '../core/config.ts'
 import type { PianoSettingsSource } from '../core/config.ts'
 
@@ -179,10 +180,14 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   let windowSlotStart = 0
   let pointerInside = false
   let pendingPointer: { x: number; y: number } | null = null
+  let lastPointer: { x: number; y: number } | null = null
+  let pointerSelection = false
+  let pendingWheelReproject: { x: number; y: number; lease: boolean } | null = null
   // Fraction of a pitch relative to the selected key, independent of its
   // window index so layout/streaming can preserve the selected preview.
   let pointerOffset: number | null = null
   const pointerWave = createPointerWave()
+  const wheelBrowse = createWheelBrowse()
   const motionPreference = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   let requestedTurn: number | null = null
   let directBusyTurn: number | null = null
@@ -288,8 +293,8 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     owner.release()
     strip.hidden = true
     closePreview()
-    pendingPointer = null; pointerOffset = null; pointerInside = false
-    pointerWave.reset()
+    pendingPointer = null; lastPointer = null; pendingWheelReproject = null; pointerOffset = null; pointerInside = false; pointerSelection = false
+    pointerWave.reset(); wheelBrowse.reset()
     debug.mode = 'native-fallback'
     debug.hiddenReason = reason
     debug.nativeReject = owner.lastReject
@@ -787,7 +792,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   const render = (pending: number): void => {
     if (pending === DIRTY_POINTER) {
       perf.renders++
-      if (!nativeReady || strip.hidden) { pendingPointer = null; return }
+      if (!nativeReady || strip.hidden) { pendingPointer = null; pendingWheelReproject = null; return }
       applyPointer()
       renderFeedback(pending)
       perf.pointerFrames++
@@ -825,7 +830,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       && (pending & (DIRTY_NODES | DIRTY_KEYED_NODES)) !== 0) {
       if ((pending & DIRTY_POINTER) !== 0) {
         perf.renders++
-        if (!nativeReady || strip.hidden) { pendingPointer = null; return }
+        if (!nativeReady || strip.hidden) { pendingPointer = null; pendingWheelReproject = null; return }
         applyPointer()
         renderFeedback(DIRTY_POINTER)
         perf.pointerFrames++
@@ -1196,38 +1201,69 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     return x >= -BAR_HIT_TOLERANCE && x <= painted + BAR_HIT_TOLERANCE ? { index, painted } : null
   }
   const applyPointer = (): void => {
-    const sample = pendingPointer
+    const sample = pendingPointer ?? (pendingWheelReproject === null ? null : { x: pendingWheelReproject.x, y: pendingWheelReproject.y })
+    const lease = pendingWheelReproject?.lease ?? false
     pendingPointer = null
+    pendingWheelReproject = null
     if (sample === null) return
-    const hit = keyHitAt(sample.x, sample.y)
-    const slot = hit === null ? undefined : visibleSlots[hit.index]
-    pointerInside = true
-    browseStart ??= items[windowStart]?.key ?? null
-    selected = slot?.item.key ?? null
-    pointerOffset = hit === null ? null
-      : (sample.y - stripViewportTop - visiblePositions[hit.index]) / settings.getSnapshot().keyGap
-    const peak = slot === undefined ? 0 : barWidth(slot.item, slot.displayIndex, slot.displayIndex + pointerOffset!) - baseWidth(slot.item)
-    const paintedStrength = hit === null || slot === undefined || peak === 0 ? 0 : (hit.painted - baseWidth(slot.item)) / peak
     const now = window.performance.now(), reducedMotion = motionPreference?.matches
-    pointerWave.point(slot === undefined ? null : { key: slot.item.key, offset: pointerOffset! }, now, reducedMotion, paintedStrength)
-    if (slot !== undefined) {
-      // A new Y offset can narrow this frame's key. Revalidate the resulting
-      // paint without a second DOM read, even if no later pointer event arrives.
-      const nextWidth = barWidth(slot.item, slot.displayIndex, slot.displayIndex + pointerOffset!, pointerWave.sample(now, reducedMotion).strength)
-      if (sample.x - stripViewportLeft > nextWidth + BAR_HIT_TOLERANCE) {
-        selected = null; pointerOffset = null
-        pointerWave.point(null, now, reducedMotion)
+    let index = -1
+    let painted = 0
+    if (lease) {
+      index = nearestIndex(sample.y)
+      if (index >= 0 && Math.abs(sample.y - stripViewportTop - visiblePositions[index]) > settings.getSnapshot().keyGap / 2) {
+        index = -1
+      }
+    } else {
+      const hit = keyHitAt(sample.x, sample.y)
+      if (hit !== null) {
+        index = hit.index
+        painted = hit.painted
       }
     }
+    const slot = index < 0 ? undefined : visibleSlots[index]
+    pointerInside = true
+    lastPointer = sample
+    browseStart ??= items[windowStart]?.key ?? null
+    selected = slot?.item.key ?? null
+    pointerOffset = slot === undefined ? null
+      : (sample.y - stripViewportTop - visiblePositions[index]) / settings.getSnapshot().keyGap
+    let paintedStrength = 0
+    if (slot !== undefined) {
+      const peak = barWidth(slot.item, slot.displayIndex, slot.displayIndex + pointerOffset!) - baseWidth(slot.item)
+      paintedStrength = lease ? 1 : (peak === 0 ? 0 : (painted - baseWidth(slot.item)) / peak)
+    }
+    pointerWave.point(slot === undefined ? null : { key: slot.item.key, offset: pointerOffset! }, now, reducedMotion, paintedStrength)
+    if (slot !== undefined) {
+      // A new Y offset or scrolled bar can narrow this frame's key. Revalidate
+      // the resulting paint without a second DOM read, even if no later pointer event arrives.
+      const nextWidth = barWidth(
+        slot.item,
+        slot.displayIndex,
+        slot.displayIndex + pointerOffset!,
+        lease ? 1 : pointerWave.sample(now, reducedMotion).strength,
+      )
+      const dx = sample.x - stripViewportLeft
+      if (dx < -BAR_HIT_TOLERANCE || dx > nextWidth + BAR_HIT_TOLERANCE) {
+        selected = null; pointerOffset = null; pointerSelection = false
+        pointerWave.point(null, now, reducedMotion)
+      } else {
+        pointerSelection = true
+      }
+    } else {
+      pointerSelection = false
+    }
   }
-  const clearPointer = (): void => { pendingPointer = null; pointerOffset = null; pointerWave.reset() }
+  const clearPointer = (): void => { pendingPointer = null; pendingWheelReproject = null; pointerOffset = null; pointerWave.reset() }
   const pointerMove = (event: PointerEvent): void => {
     // Read painted geometry once for the latest sample in the next frame,
     // rather than once for every raw high-frequency pointer event.
+    // Keep pendingWheelReproject so coalesced pointermove + wheel evaluates
+    // the fresh coordinates under the active capture lease.
     pendingPointer = { x: event.clientX, y: event.clientY }
     schedule(DIRTY_POINTER)
   }
-  const retireExpansion = (): void => { clearExpansion(); selected = null; browseStart = null; schedule(DIRTY_VIEW) }
+  const retireExpansion = (): void => { clearExpansion(); clearPointer(); pointerSelection = false; wheelBrowse.reset(); selected = null; browseStart = null; schedule(DIRTY_VIEW) }
   const releaseHover = (): void => {
     selected = null
     if (expandedKeys.size === 0) browseStart = null
@@ -1235,9 +1271,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     // its window on the reader; this requires the normal projection/window path.
     schedule(DIRTY_VIEW)
   }
-  const clearHover = (): void => { clearPointer(); releaseHover() }
+  const clearHover = (): void => { clearPointer(); lastPointer = null; pointerInside = false; pointerSelection = false; wheelBrowse.reset(); releaseHover() }
   const pointerLeave = (): void => {
-    pendingPointer = null; pointerOffset = null; pointerInside = false
+    pendingPointer = null; pendingWheelReproject = null; lastPointer = null
+    pointerOffset = null; pointerInside = false; pointerSelection = false
+    wheelBrowse.reset()
     pointerWave.point(null, window.performance.now(), motionPreference?.matches)
     releaseHover()
   }
@@ -1288,17 +1326,42 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     const key = (event.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key
     if (key !== undefined) { engage(key); return }
     const hit = keyHitAt(event.clientX, event.clientY)
-    if (hit !== null) engage(visibleSlots[hit.index].item.key)
+    if (hit !== null) {
+      pointerInside = true
+      lastPointer = { x: event.clientX, y: event.clientY }
+      pointerSelection = true
+      engage(visibleSlots[hit.index].item.key)
+    }
   }
   const wheel = (event: WheelEvent): void => {
     if (event.deltaY === 0 || items.length === 0) return
     event.preventDefault()
-    clearPointer()
-    const first = items[windowStart]?.key
+    const steps = wheelBrowse.consume(event.deltaY, event.deltaMode, capacity, window.performance.now())
+    if (steps === 0) return
     const nextSlots = projectSlots()
-    const current = railSlotIndex(nextSlots, itemIndexByKey.get(first ?? '') ?? -1)
-    const index = Math.max(0, Math.min(nextSlots.length - capacity, current + Math.sign(event.deltaY) * 3))
-    browseStart = nextSlots[index]?.item.key ?? null; selected = null; schedule(DIRTY_VIEW)
+    const anchorKey = browseStart ?? items[windowStart]?.key
+    const current = Math.max(0, railSlotIndex(nextSlots, itemIndexByKey.get(anchorKey ?? '') ?? -1))
+    const maxStart = Math.max(0, nextSlots.length - capacity)
+    const index = Math.max(0, Math.min(maxStart, current + steps))
+    if (index === current) {
+      wheelBrowse.reset()
+      return
+    }
+    browseStart = nextSlots[index]?.item.key ?? null
+    const hasCoords = event.clientX !== 0 || event.clientY !== 0
+    const coords = hasCoords ? { x: event.clientX, y: event.clientY } : (pendingPointer ?? lastPointer)
+    pendingPointer = null
+    if (coords !== null && (pointerInside || hasCoords)) {
+      lastPointer = coords
+      pendingWheelReproject = { x: coords.x, y: coords.y, lease: pointerSelection }
+    } else {
+      pendingWheelReproject = null
+      selected = null
+      pointerOffset = null
+      pointerSelection = false
+      pointerWave.reset()
+    }
+    schedule(pendingWheelReproject === null ? DIRTY_VIEW : DIRTY_VIEW | DIRTY_POINTER)
   }
   const cancelLocal = (): void => {
     activation++; landing.cancel()
@@ -1307,13 +1370,15 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   const cancel = (): void => { cancelLocal(); owner.cancel() }
   const keydown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') { clearPointer(); event.preventDefault(); cancel(); retireExpansion(); return }
+    if (event.key === 'Escape') { clearPointer(); pointerSelection = false; wheelBrowse.reset(); event.preventDefault(); cancel(); retireExpansion(); return }
     if (event.key === 'Enter' || event.key === ' ') {
-      clearPointer(); event.preventDefault(); engage(selected ?? active ?? items[windowStart]?.key ?? null); return
+      clearPointer(); pointerSelection = false; wheelBrowse.reset(); event.preventDefault(); engage(selected ?? active ?? items[windowStart]?.key ?? null); return
     }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return
     event.preventDefault()
     clearPointer()
+    pointerSelection = false
+    wheelBrowse.reset()
     const index = Math.max(0, itemIndexByKey.get(selected ?? active ?? '') ?? 0)
     const page = Math.max(1, visibleSlots.length)
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
@@ -1564,6 +1629,7 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     if (!alive) return
     alive = false; activation++; landing.cancel()
     directBusyTurn = null; pendingDirectLanding = null; paintedWidths.clear()
+    wheelBrowse.reset(); lastPointer = null; pendingWheelReproject = null; pointerSelection = false; pointerInside = false
     clearPointer()
     motionPreference?.removeEventListener?.('change', motionChanged)
     if (binding?.session.sessionId === selection.getSnapshot()) owner.cancel()
