@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.5.2 — 2026-12-07
+
+- Eliminate low-turn high-CPU forced layout and non-composited repaints (#92, Refs #91):
+  - Isolate `.smcp-strip` (`contain: size layout style`) and `.smcp-tooltip`
+    (`contain: layout style`), and switch `.smcp-strip .smcp-bar` animation from
+    layout `width` writes to composited `transform: scaleX(w / 48)` with zero
+    steady-state `getBoundingClientRect()` reads in `keyHitAt()`.
+  - Remove synchronous `tooltip.offsetWidth`/`offsetHeight` reads in favor of
+    `ResizeObserver` dimension caching and text deduplication, gate `readingKey()`
+    on non-scroll frames, and add an in-place fast path for keyed streaming updates.
+  - Update DSH focus/danger CSS token fallback chains to `--dsw-focus-ring-color`
+    and `--dsw-alias-state-error-primary`.
+- Fix high-turn (80–150 turns) history click and collapsed process expansion UX (#92, Refs #91):
+  - Fall back to the public `session.loadThrough(seq)` API (with synchronous-throw
+    rollback and post-materialization row alignment) when native `TurnNavigator`
+    virtualization omits an unloaded turn's button, reducing unloaded dead keys to 0%
+    while continuing to delegate to native `button.click()` when mounted.
+  - Anchor expanded process groups, in-group member clicks, and outside-key
+    retirements to the clicked rail slot (`Δtop = 0px`, shifting upward only on
+    bottom overflow), eliminate redundant double synchronous `flushRender()` in
+    `click() -> engage()`, and replace cross-frame `beforematch` polling with a
+    targeted `MutationObserver`.
+- Adapt to DSH `0.2.3-alpha.3` / `0.2.3-alpha.4` contracts (#92, Refs #91):
+  - Recognize `ChatGroupSeat` `hidden="until-found"` wrappers (`data-chat-group-key`,
+    `data-step-process-body`), index split `data-chat-node-key` rows (preferring
+    `response`), ignore nested `[data-step-process-content][data-chat-flow]`
+    containers, observe `[data-slot="conversation.chat.flow"]` child mutations,
+    and mirror `conversation.snapshot.inheritedHistoryFolded` withholding.
+- Configure repository-owned Gemini PR Review workflow and prompt (#90).
+
 ## 1.5.1 — 2026-11-26
 
 - Eliminate lag and stutter on long expanded conversations (#88):
