@@ -33,6 +33,14 @@ export function findNavSurfaces(container: HTMLElement | null, skip: HTMLElement
   return result
 }
 
+/** Whether a hidden="until-found" element is an official revealable process disclosure wrapper. */
+export function isRevealableProcessHidden(element: HTMLElement): boolean {
+  if (element.getAttribute('hidden') !== 'until-found') return false
+  return element.dataset.turnProcessHidden === 'true'
+    || element.hasAttribute('data-chat-group-key')
+    || element.hasAttribute('data-step-process-body')
+}
+
 export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) {
   const local = flow.parentElement
   const scrollport = flow.closest<HTMLElement>('[data-conversation-scroll]') ?? local
@@ -70,7 +78,7 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
       if (cached !== undefined) return cached
       let own: 0 | 1 | 2 = 0
       if (element.hasAttribute('hidden')) {
-        own = element.getAttribute('hidden') === 'until-found' && element.dataset.turnProcessHidden === 'true' ? 1 : 2
+        own = isRevealableProcessHidden(element) ? 1 : 2
       }
       if (own === 2 || element === flow) {
         const result: 0 | 1 | 2 = flowHidden ? 2 : own
@@ -83,23 +91,31 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
       stateCache.set(element, combined)
       return combined
     }
+    const indexKey = (key: string, row: HTMLElement, state: 0 | 1 | 2, allowOverwrite: boolean): void => {
+      if (!allowOverwrite && allRows.has(key)) return
+      allRows.set(key, row)
+      if (state === 0) rows.set(key, row)
+      else if (state === 1) revealableKeys.add(key)
+    }
     for (const row of flow.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')) {
       const key = row.dataset.chatAnchorKey
       if (key === undefined) continue
-      allRows.set(key, row)
       const state = classify(row)
-      if (state === 0) {
-        rows.set(key, row)
-        orderedRows.push(row)
-      } else if (state === 1) {
-        revealableKeys.add(key)
+      indexKey(key, row, state, true)
+      // DSH 0.2.3+ splits grouped nodes onto JSON anchor keys while keeping the
+      // canonical node key in `data-chat-node-key`.
+      const nodeKey = row.dataset.chatNodeKey
+      if (nodeKey !== undefined && nodeKey !== key) {
+        const preferResponse = row.dataset.chatGroupPart === undefined || row.dataset.chatGroupPart === 'response'
+        indexKey(nodeKey, row, state, preferResponse)
       }
+      if (state === 0) orderedRows.push(row)
     }
-    mappedRows = orderedRows.filter(row => mappedAnchors.has(row.dataset.chatAnchorKey ?? ''))
+    mappedRows = orderedRows.filter(row => mappedAnchors.has(row.dataset.chatAnchorKey ?? '') || (row.dataset.chatNodeKey !== undefined && mappedAnchors.has(row.dataset.chatNodeKey)))
   }
   const setMappedAnchors = (anchors: Iterable<string>): void => {
     mappedAnchors = new Set(anchors)
-    mappedRows = orderedRows.filter(row => mappedAnchors.has(row.dataset.chatAnchorKey ?? ''))
+    mappedRows = orderedRows.filter(row => mappedAnchors.has(row.dataset.chatAnchorKey ?? '') || (row.dataset.chatNodeKey !== undefined && mappedAnchors.has(row.dataset.chatNodeKey)))
   }
   const release = (): void => {
     issuedUnloaded = false
@@ -117,7 +133,7 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
     }
   }
   const rowFor = (key: string): HTMLElement | null => {
-    const row = rows.get(key)
+    const row = rows.get(key) ?? allRows.get(key)
     return row?.isConnected && row.closest('[hidden]') === null ? row : null
   }
   const rawRow = (key: string): HTMLElement | null => {
@@ -151,13 +167,26 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
       refreshRows()
       return anchorAtOrBefore(clientY, true)
     }
-    return chosen?.dataset.chatAnchorKey ?? null
+    if (chosen === null) return null
+    const anchorKey = chosen.dataset.chatAnchorKey
+    if (anchorKey !== undefined && mappedAnchors.has(anchorKey)) return anchorKey
+    const nodeKey = chosen.dataset.chatNodeKey
+    return nodeKey !== undefined && mappedAnchors.has(nodeKey) ? nodeKey : anchorKey ?? null
   }
   const flushReaderPosition = (): void => {
     // Feed the original ChatView's scroll/restoration ledger after a precise
     // segment landing. Do not duplicate chatScroll or its follow state.
     scrollport?.dispatchEvent(new Event('scroll'))
     scrollport?.dispatchEvent(new Event('scrollend'))
+  }
+  const alignAnchor = (anchorKey: string): boolean => {
+    if (scrollport === null || !flow.isConnected) return false
+    let row = rowFor(anchorKey)
+    if (row === null) { refreshRows(); row = rowFor(anchorKey) }
+    if (row === null) return false
+    scrollport.scrollTop += row.getBoundingClientRect().top - scrollport.getBoundingClientRect().top - 24
+    flushReaderPosition()
+    return true
   }
   const busy = (): number | null => {
     for (const [turn, button] of buttons) if (button.getAttribute('aria-busy') === 'true') return turn
@@ -170,7 +199,7 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
   let emptySince: number | null = null
   let emptyRecheckScheduled = false
   const api = {
-    refreshRows, rowFor, rawRow, hasVisibleRow, canRevealRow, hasAnchor, setMappedAnchors, anchorAtOrBefore, release, busy,
+    refreshRows, rowFor, rawRow, hasVisibleRow, canRevealRow, hasAnchor, setMappedAnchors, anchorAtOrBefore, alignAnchor, release, busy,
     /** Why the most recent reconcile refused takeover; null when it accepted. */
     lastReject: null as string | null,
     /** How many turns the most recent reconcile left unmapped (virtualized-out buttons); null when none. */
@@ -362,9 +391,12 @@ export function createNativeNavigation(flow: HTMLElement, labels: NativeLabels) 
     },
     navigate(turn: number, anchorKey: string | null): boolean {
       if (scrollport === null || !flow.isConnected) return false
-      refreshRows()
       const button = buttons.get(turn)
-      const row = anchorKey === null ? null : rowFor(anchorKey)
+      let row = anchorKey === null ? null : rowFor(anchorKey)
+      if (anchorKey !== null && row === null) {
+        refreshRows()
+        row = rowFor(anchorKey)
+      }
       if (button?.isConnected) {
         if (saved === undefined) return false
         issuedUnloaded = anchorKey === null

@@ -18,7 +18,10 @@ const snapshot = page => page.evaluate(() => ({
   following: document.querySelector('.smcp-pointer-follow') !== null,
   visible: document.querySelector('.smcp-tooltip-visible') !== null,
   perf: { ...window.__smcpDebug?.perf },
-  bars: [...document.querySelectorAll('.smcp-bar')].map(el => ({ key: el.dataset.key, width: Number.parseFloat(el.style.width), painted: el.getBoundingClientRect().width, transition: getComputedStyle(el).transitionProperty })),
+  bars: [...document.querySelectorAll('.smcp-bar')].map(el => {
+    const match = /scaleX\(([^)]+)\)/.exec(el.style.transform)
+    return { key: el.dataset.key, width: match ? Number.parseFloat(match[1]) * 48 : Number.parseFloat(el.style.width), painted: el.getBoundingClientRect().width, transition: getComputedStyle(el).transitionProperty }
+  }),
 }))
 const open = async reducedMotion => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion })
@@ -82,7 +85,7 @@ try {
     await settle(page)
     let state = await snapshot(page)
     assert.equal(state.selected, points[0].key); assert.equal(state.following, false)
-    assert.equal(state.bars[0].transition, reducedMotion === 'reduce' ? 'none' : 'width')
+    assert.equal(state.bars[0].transition, reducedMotion === 'reduce' ? 'none' : 'transform')
     await page.evaluate(p => {
       const rail = document.querySelector('.smcp-unified')
       rail.dispatchEvent(new PointerEvent('pointermove', { clientX: p.x, clientY: p.y }))
@@ -135,7 +138,7 @@ try {
       for (let i = 0; i < 100; i++) rail.dispatchEvent(new PointerEvent('pointermove', { clientX: p.x, clientY: p.y + (i % 4) }))
     }, points[3])
     await settle(page)
-    assert.equal(await page.evaluate(() => window.pointerGeometryReads), 1, 'one painted hit read per frame, not per raw event')
+    assert.equal(await page.evaluate(() => window.pointerGeometryReads), 0, 'steady-state pointer frames avoid forced DOM geometry reads')
     const after = await snapshot(page)
     assert.equal(after.perf.pointerFrames - before.perf.pointerFrames, 1)
     assert.equal(after.perf.renders - before.perf.renders, 1)

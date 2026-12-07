@@ -82,6 +82,12 @@ async function check(name, run, historyOnly = false, options = {}) {
   scroll.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 800 })
   flow.getBoundingClientRect = () => ({ left: 300, top: 0, right: 1060, width: 760, height: 1000 })
   const data = railFixtureData(historyOnly, options), nodeMap = new Map(data.nodes.map(node => [node.key, node]))
+  const flowMount = options.wrapFlowSlot ? (() => {
+    const slot = document.createElement('div')
+    slot.dataset.slot = 'conversation.chat.flow'
+    flow.append(slot)
+    return slot
+  })() : flow
   data.nodes.forEach((node, index) => {
     const row = document.createElement('article'); row.dataset.chatAnchorKey = node.key
     if (node.visibility === 'hidden') {
@@ -89,16 +95,26 @@ async function check(name, run, historyOnly = false, options = {}) {
       row.addEventListener('beforematch', () => row.removeAttribute('hidden'))
     }
     row.getBoundingClientRect = () => ({ top: index * 40 - scroll.scrollTop, left: 300, width: 760, height: 35 })
-    flow.append(row)
+    flowMount.append(row)
   })
   let readingAnchor = data.currentAnchor
   document.elementsFromPoint = () => [flow.querySelector(`[data-chat-anchor-key="${readingAnchor}"]`)]
   const clicks = [], native = document.querySelector('nav')
-  for (const { turn } of data.outline) {
-    const button = document.createElement('button')
-    button.setAttribute('aria-label', `${data.navigation.some(item => item.turn === turn) ? 'Jump' : 'Load'} ${turn}`)
-    button.addEventListener('click', () => clicks.push(turn)); native.append(button)
+  const conversationSnapshot = options.conversationSnapshot ?? null
+  const renderNativeButtons = () => {
+    native.replaceChildren()
+    const folded = conversationSnapshot?.getSnapshot()?.inheritedHistoryFolded === true
+    const renderedTurns = folded
+      ? data.navigation.map(item => item.turn)
+      : data.outline.map(item => item.turn)
+    for (const turn of renderedTurns) {
+      const button = document.createElement('button')
+      button.setAttribute('aria-label', `${data.navigation.some(item => item.turn === turn) ? 'Jump' : 'Load'} ${turn}`)
+      button.addEventListener('click', () => clicks.push(turn)); native.append(button)
+    }
   }
+  renderNativeButtons()
+  const unsubConv = conversationSnapshot?.subscribe(renderNativeButtons)
   const sources = new Map()
   const store = { get: key => nodeMap.get(key), source: key => {
     if (!sources.has(key)) sources.set(key, observable(nodeMap.get(key)))
@@ -106,13 +122,18 @@ async function check(name, run, historyOnly = false, options = {}) {
   } }
   const target = observable({ order: data.nodes.map(node => node.key), nodes: store, navigation: { items: () => data.navigation } })
   const outline = observable(data.outline)
-  const session = { ...observable({ loadingOlder: false }), sessionId: 's1', projections: { faceOf: () => outline } }
+  const session = {
+    ...observable({ loadingOlder: false }),
+    sessionId: 's1',
+    projections: { faceOf: () => outline },
+    ...(options.loadThrough ? { loadThrough: options.loadThrough } : {}),
+  }
   const binding = { session }, selection = observable('s1')
   const settings = observable({ language: 'en', enabled: true, keyHeight: 2, keyGap: 12, maxVisible: 20 })
   const ctx = {
     locale: { bind: () => (key, args) => key === 'chat.turnNavigation.label' ? 'Turns' : `${key.endsWith('jumpLoad') ? 'Load' : 'Jump'} ${args.turn}` },
     sessions: { list: observable({ ids: ['s1'], byId: {}, phase: 'ready', projectionsBySession: {} }), binding: id => id === 's1' ? binding : { session: { ...session, sessionId: id } } },
-    uiConversation: { binding: () => ({ target: () => target }) },
+    uiConversation: { binding: () => ({ target: () => target, ...(conversationSnapshot ? { snapshot: conversationSnapshot } : {}) }) },
   }
   const stylesStop = installStyles()
   const stop = attachKeyStrip(ctx, () => 'Piano', selection, settings)
@@ -121,8 +142,12 @@ async function check(name, run, historyOnly = false, options = {}) {
   const collapsed = () => document.querySelector('.smcp-bar[data-collapsed="true"]')
   const settle = async () => { await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))) }
   const point = button => ({ x: Number.parseFloat(rail().style.left) + 1, y: Number.parseFloat(rail().style.top) + Number.parseFloat(button.style.top) + Number.parseFloat(button.style.height) / 2 })
+  const barPx = button => {
+    const match = /scaleX\(([^)]+)\)/.exec(button.style.transform)
+    return match ? Number.parseFloat(match[1]) * 48 : Number.parseFloat(button.style.width)
+  }
   // jsdom does not lay out CSS; emulate only painted width for the #19 gate.
-  const mockWidth = () => { for (const button of bars()) button.getBoundingClientRect = () => ({ width: Number.parseFloat(button.style.width) }) }
+  const mockWidth = () => { for (const button of bars()) button.getBoundingClientRect = () => ({ width: barPx(button) }) }
   const pointer = async (x, y) => { mockWidth(); rail().dispatchEvent(new window.MouseEvent('pointermove', { clientX: x, clientY: y, bubbles: true })); await settle() }
   const compact = count => {
     const list = bars().sort((a, b) => Number.parseFloat(a.style.top) - Number.parseFloat(b.style.top))
@@ -135,26 +160,26 @@ async function check(name, run, historyOnly = false, options = {}) {
   const press = async key => { rail().dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await settle() }
   try {
     await until(() => rail()?.hidden === false)
-    await run({ window, document, rail, bars, collapsed, point, pointer, mockWidth, press, settle, clicks, settings, selection, native, scroll, compact, read, target, sources, nodeMap, flow, data, until })
+    await run({ window, document, rail, bars, barPx, collapsed, point, pointer, mockWidth, press, settle, clicks, settings, selection, native, scroll, compact, read, target, sources, nodeMap, flow, flowMount, data, until })
     passed++; console.log(`ok ${passed} - ${name}`)
-  } finally { stop(); stylesStop(); dom.window.close() }
+  } finally { unsubConv?.(); stop(); stylesStop(); dom.window.close() }
 }
-await check('seven process outputs collapse into four compact slots spanning 38px', ({ bars, collapsed, compact }) => {
+await check('seven process outputs collapse into four compact slots spanning 38px', ({ bars, barPx, collapsed, compact }) => {
   assert.equal(bars().length, 4)
   assert.equal(collapsed().dataset.count, '7')
   compact(4); assert.equal(collapsed().dataset.role, 'assistant')
-  assert.equal(collapsed().style.width, '10px')
+  assert.ok(Math.abs(barPx(collapsed()) - 10) < 0.01)
   assert.equal(collapsed().style.height, '2px')
   assert.equal(Number.parseFloat(collapsed().style.top), stackPositions(4)[0] - 1)
   assert.equal(bars().find(b => b.getAttribute('aria-current') === 'true').dataset.kind, 'final')
 })
-await check('hover changes only feedback and wave, never expands or navigates', async ({ bars, collapsed, point, pointer, document, clicks }) => {
+await check('hover changes only feedback and wave, never expands or navigates', async ({ bars, barPx, collapsed, point, pointer, document, clicks }) => {
   const projections = globalThis.__smcpDebug.perf.railProjections
   const p = point(collapsed()); await pointer(p.x, p.y)
-  assert.equal(bars().length, 4); assert.equal(collapsed().style.width, '48px')
+  assert.equal(bars().length, 4); assert.ok(Math.abs(barPx(collapsed()) - 48) < 0.01)
   assert.match(document.querySelector('.smcp-tooltip').textContent, /AI · Process output \(7 segments\) · Click to expand and jump to first/)
   const history = bars().find(b => b.dataset.key === 'turn:2')
-  assert.ok(Math.abs(Number.parseFloat(history.style.width) - (10 + 38 * Math.exp(-1 / (2 * 1.35 ** 2)))) < 0.00001, 'wave follows adjacent displayed keys')
+  assert.ok(Math.abs(barPx(history) - (10 + 38 * Math.exp(-1 / (2 * 1.35 ** 2)))) < 0.01, 'wave follows adjacent displayed keys')
   assert.deepEqual(clicks, [])
   assert.equal(globalThis.__smcpDebug.perf.railProjections, projections, 'hover reuses the full projection instead of scanning history again')
 })
@@ -212,11 +237,11 @@ await check('keyboard selection and two activations in one frame do not use stal
   for (const key of ['Home', 'Enter', 'Enter']) rail().dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   assert.equal(bars().length, 10); assert.deepEqual(clicks, [1, 1])
 })
-await check('bar motion is width-only and reduced-motion remains instantaneous', ({ document }) => {
+await check('bar motion is transform-only and reduced-motion remains instantaneous', ({ document }) => {
   const css = document.getElementById('smcp-panel-styles').textContent
-  assert.match(css, /transition: width 82ms cubic-bezier\(\.2, \.8, \.2, 1\);/)
+  assert.match(css, /transition: transform 82ms cubic-bezier\(\.2, \.8, \.2, 1\);/)
   assert.match(css, /prefers-reduced-motion: reduce/)
-  assert.doesNotMatch(css.slice(css.indexOf('.smcp-bar {'), css.indexOf('.smcp-bar-current,')), /transition:.*(?:top|height|background-color|opacity)/)
+  assert.doesNotMatch(css.slice(css.indexOf('.smcp-bar {'), css.indexOf('.smcp-bar-current,')), /transition:.*(?:top|height|width|background-color|opacity)/)
 })
 await check('true history entries never collapse and activate their native load on the first click', async ({ bars, collapsed, clicks, compact, settle }) => {
   compact(10); assert.equal(collapsed(), null)
@@ -343,13 +368,13 @@ await check('native folded DOM also overrides a visible source hint while keyed 
   assert.equal(bars().filter(b => b.dataset.kind === 'output').length, 1)
   assert.equal(collapsed().dataset.count, '8')
 }, false, { processCount: 8 })
-await check('a folded group containing the native active turn keeps the current-key indicator on its representative', async ({ bars, collapsed, document, native, settle }) => {
+await check('a folded group containing the native active turn keeps the current-key indicator on its representative', async ({ bars, barPx, collapsed, document, native, settle }) => {
   document.elementsFromPoint = () => []
   native.querySelector('[aria-label="Jump 1"]').setAttribute('aria-current', 'true'); await settle()
   assert.equal(collapsed().dataset.count, '8')
   assert.equal(collapsed().getAttribute('aria-current'), 'true')
   assert.equal(collapsed().classList.contains('smcp-bar-current'), true)
-  assert.equal(collapsed().style.width, '24px')
+  assert.ok(Math.abs(barPx(collapsed()) - 24) < 0.01)
   assert.equal(bars().filter(b => b.getAttribute('aria-current') === 'true').length, 1)
 }, false, { processCount: 8, hidden: true })
 console.log(`${passed} total rail interaction tests passed including folded reading protection`)
@@ -398,5 +423,121 @@ await check('disabled history geometry click and keyboard retire expansion witho
   await press('End'); await press('ArrowUp'); await press('ArrowUp'); await press('Enter')
   assert.equal(collapsed().dataset.count, '3'); assert.deepEqual(clicks, [1, 1])
 }, false, { processCount: 3 })
-console.log(`${passed} total rail interaction tests passed including navigation retirement`)
+
+// Test 26: Virtualized-out unloaded turn uses public session.loadThrough(seq) directly.
+{
+  const loadCalls = []
+  let resolveLoad = null
+  let rejectNext = false
+  await check('virtualized-out unloaded turns load via session.loadThrough(seq) and align on materialization', async ({ bars, settle, native, target, flow, scroll, nodeMap, data, document }) => {
+    native.querySelector('[aria-label="Load 2"]').remove(); await settle()
+    const turn2 = () => bars().find(b => b.dataset.key === 'turn:2')
+    assert.equal(turn2().disabled, false, 'session.loadThrough keeps virtualized unloaded turns actionable')
+    turn2().click(); await settle()
+    assert.deepEqual(loadCalls, [200])
+    assert.equal(turn2().getAttribute('aria-busy'), 'true')
+    assert.match(document.querySelector('.smcp-navigation-status').textContent, /Loading turn 2/)
+    // Materialize turn 2 in DOM and navigation snapshot, then resolve loadThrough.
+    const row = document.createElement('article')
+    row.dataset.chatAnchorKey = 'u2_loaded'
+    row.getBoundingClientRect = () => ({ top: 440 - scroll.scrollTop, left: 300, width: 760, height: 35 })
+    flow.append(row)
+    const loadedNode = { key: 'u2_loaded', kind: 'user', location: { turn: { turn: 2 } }, data: { content: [{ type: 'text', text: 'Turn 2 loaded' }] } }
+    nodeMap.set(loadedNode.key, loadedNode)
+    data.navigation.push({ turn: 2, anchorKey: 'u2_loaded', prompt: 'Turn 2 loaded', response: '' })
+    target.set({ ...target.getSnapshot(), order: [...target.getSnapshot().order, loadedNode.key], navigation: { items: () => data.navigation } })
+    resolveLoad(); await settle(); await settle()
+    assert.equal(turn2().getAttribute('aria-busy'), 'false')
+    assert.equal(turn2().dataset.unloaded, 'false')
+    assert.equal(scroll.scrollTop, 440 - 24, 'aligned to newly materialized turn row')
+    // Rejection on another unloaded turn reports retry state cleanly.
+    rejectNext = true
+    row.remove()
+    const unloadNav = data.navigation.filter(item => item.turn !== 2)
+    data.navigation.length = 0; data.navigation.push(...unloadNav)
+    target.set({ ...target.getSnapshot(), order: target.getSnapshot().order.filter(k => k !== 'u2_loaded'), navigation: { items: () => data.navigation } }); await settle()
+    turn2().click(); await settle()
+    assert.equal(turn2().getAttribute('aria-busy'), 'false')
+    assert.match(document.querySelector('.smcp-navigation-status').textContent, /Turn 2 was not loaded/)
+  }, false, {
+    processCount: 3,
+    loadThrough: seq => {
+      loadCalls.push(seq)
+      if (rejectNext) return Promise.reject(new Error('network'))
+      return new Promise(resolve => { resolveLoad = resolve })
+    },
+  })
+}
+
+// Test 27: Mid-rail expansion anchoring and in-group/retirement stability keep Δtop = 0.
+await check('mid-rail expansion and in-group/outside clicks keep clicked bar anchored with zero jump', async ({ bars, collapsed, settings, settle, point, pointer }) => {
+  settings.set({ ...settings.getSnapshot(), maxVisible: 10 }); await settle()
+  assert.equal(bars().length, 10)
+  const barTop = key => Number.parseFloat(bars().find(b => b.dataset.key === key).style.top)
+  const collapsedKey = collapsed().dataset.key
+  const beforeTop = barTop(collapsedKey)
+  const p = point(collapsed()); await pointer(p.x, p.y)
+  collapsed().click(); await settle()
+  assert.equal(bars().length, 10)
+  const expandedOutputs = bars().filter(b => b.dataset.kind === 'output').sort((a, b) => Number.parseFloat(a.style.top) - Number.parseFloat(b.style.top))
+  assert.equal(expandedOutputs.length, 3)
+  assert.equal(Number.parseFloat(expandedOutputs[0].style.top), beforeTop, 'first expanded member stays pinned at clicked slot top')
+  // Click second expanded member: bar must remain stationary.
+  const second = expandedOutputs[1]
+  const secondTopBefore = Number.parseFloat(second.style.top)
+  second.click(); await settle()
+  assert.equal(barTop(second.dataset.key), secondTopBefore, 'in-group member click does not jump rail window')
+  // Click visible outside key below the expanded group: retires expansion while keeping clicked bar stationary.
+  const outside = bars().find(b => b.dataset.key === 'turn:12')
+  assert.ok(outside)
+  const outsideTopBefore = Number.parseFloat(outside.style.top)
+  outside.click(); await settle()
+  assert.equal(collapsed().dataset.count, '3')
+  assert.equal(barTop(outside.dataset.key), outsideTopBefore, 'retiring expansion keeps clicked outside key stationary')
+}, false, { processCount: 3, hidden: true, leadingHistory: 10 })
+
+// Test 28: DSH 0.2.3-alpha.4 inheritedHistoryFolded withholds turnOutline until unfolded.
+{
+  const convSnap = observable({ views: {}, activeTargets: new Set(['chat']), inheritedHistoryFolded: true })
+  await check('alpha.4 inheritedHistoryFolded withholds turnOutline and restores it when unfolded', async ({ bars, settle, native }) => {
+    // Only loaded turns (turn 1 and turn 3) are kept; unloaded turn 2 from turnOutline is withheld.
+    assert.equal(bars().some(b => b.dataset.key === 'turn:2'), false, 'unloaded outline turn withheld while inheritedHistoryFolded is true')
+    convSnap.set({ views: {}, activeTargets: new Set(['chat']), inheritedHistoryFolded: false })
+    await settle()
+    assert.equal(bars().some(b => b.dataset.key === 'turn:2'), true, 'unfolding inherited history restores full turnOutline')
+    assert.ok(native.querySelector('[aria-label="Load 2"]'))
+  }, false, { processCount: 3, conversationSnapshot: convSnap })
+}
+
+// Test 29: DSH 0.2.3+ [data-slot="conversation.chat.flow"] childList mutations and nested ChatGroupSeat flow exclusion.
+await check('alpha.3+ conversation.chat.flow wrapper observes seat insertions and ignores nested ChatGroupSeat flow', async ({ bars, flow, flowMount, settle, document, scroll, nodeMap, target, data }) => {
+  assert.equal(flowMount.dataset.slot, 'conversation.chat.flow')
+  // Add a nested ChatGroupSeat with inner [data-step-process-content][data-chat-flow=""] containing a new output row.
+  const seat = document.createElement('div')
+  seat.dataset.chatGroupKey = 'step-process:late'
+  const body = document.createElement('div')
+  body.dataset.stepProcessBody = ''
+  const innerFlow = document.createElement('div')
+  innerFlow.dataset.stepProcessContent = ''
+  innerFlow.dataset.chatFlow = ''
+  const lateRow = document.createElement('article')
+  lateRow.dataset.chatAnchorKey = '["step-process:late","late_out","response"]'
+  lateRow.dataset.chatNodeKey = 'late_out'
+  lateRow.dataset.chatGroupPart = 'response'
+  lateRow.getBoundingClientRect = () => ({ top: 600 - scroll.scrollTop, left: 300, width: 760, height: 35 })
+  innerFlow.append(lateRow); body.append(innerFlow); seat.append(body)
+  flowMount.append(seat)
+  const lateNode = { key: 'late_out', kind: 'assistant', visibility: 'visible', location: { turn: { turn: 3 }, step: { turn: 3, step: 0 } }, data: { blocks: [{ kind: 'text', text: 'Late grouped output' }] } }
+  nodeMap.set(lateNode.key, lateNode)
+  const insertAt = data.nodes.findIndex(n => n.key === 'f3')
+  const nextOrder = [...data.nodes.slice(0, insertAt).map(n => n.key), lateNode.key, ...data.nodes.slice(insertAt).map(n => n.key)]
+  target.set({ ...target.getSnapshot(), order: nextOrder })
+  await settle(); await settle()
+  assert.equal(document.querySelectorAll('.smcp-unified').length, 1, 'nested ChatGroupSeat data-chat-flow must not mount a second Piano')
+  assert.ok(bars().some(b => b.dataset.turn === '3' && b.dataset.kind === 'output'), 'row inserted inside [data-slot="conversation.chat.flow"] is indexed via data-chat-node-key')
+  assert.equal(flow.contains(lateRow), true)
+}, false, { processCount: 3, wrapFlowSlot: true })
+
+console.log(`${passed} total rail interaction tests passed including navigation retirement, loadThrough, zero-jump anchoring, and alpha.4 compatibility`)
+
 
