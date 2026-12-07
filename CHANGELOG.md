@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 — 2026-12-07
+
+- Preserve Piano hover selection, wave peak, tooltip preview, and post-wheel clickability across wheel scrolling (#95, Refs #94):
+  - Reproject stationary cursor selection in the same render frame after `wheel()` advances `browseStart`, extending horizontal capture lease validity across the hovered envelope (`x <= nextWidth + 3` px and `|dy| <= keyGap / 2`) without firing extra `pointermove` events or `getBoundingClientRect()` reads.
+  - Introduce proportional wheel displacement accumulator (`createWheelBrowse`, `WHEEL_UNITS_PER_SLOT = 100`, `WHEEL_IDLE_RESET_MS = 180`) in `src/client/wheel-browse.ts` normalizing pixel, line, and page `deltaMode` inputs, accumulating sub-pixel trackpad bursts, and resetting remainder cleanly on idle timeout or reversal.
+  - Keep top/bottom scroll boundaries idempotent while still preventing host scroll (`event.preventDefault()`), keep blank margin (`x = 52px`) and unhovered bars (`x = 30px`) inert, preserve smooth exit wave on `pointerleave`, cleanly reset lease on `Escape`/keyboard/blur/`dispose`, and verify zero Forced Synchronous Layouts via Chromium CDP tracing (`scripts/wheel-browser.mjs` and `scripts/wheel-browse.mjs`).
+
 ## 1.5.2 — 2026-12-07
 
 - Eliminate low-turn high-CPU forced layout and non-composited repaints (#92, Refs #91):
