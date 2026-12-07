@@ -544,6 +544,122 @@ await check('alpha.3+ conversation.chat.flow wrapper observes seat insertions an
   assert.equal(flow.contains(lateRow), true)
 }, false, { processCount: 3, wrapFlowSlot: true })
 
+// Test 30: Stationary cursor at x=2px & x=32px maintains hover, wave, tooltip, and clickability across wheel ticks.
+await check('stationary pointer hover & click survive wheel scrolling without pointermove', async ({ rail, bars, barPx, point, pointer, mockWidth, document, settle, clicks }) => {
+  const rectLeft = Number.parseFloat(rail().style.left)
+  const sortedBars = () => bars().sort((a, b) => Number.parseFloat(a.style.top) - Number.parseFloat(b.style.top))
+  const list0 = sortedBars()
+  assert.equal(list0.length, 20)
+  const targetSlot = list0[10]
+  const p = point(targetSlot)
+  await pointer(p.x, p.y)
+  const x32 = rectLeft + 32
+  await pointer(x32, p.y)
+  assert.equal(document.querySelector('.smcp-bar-hover')?.dataset.key, targetSlot.dataset.key)
+  assert.ok(Math.abs(barPx(document.querySelector('.smcp-bar-hover')) - 48) < 0.01)
+
+  const w1 = new window.WheelEvent('wheel', { deltaY: -100, clientX: x32, clientY: p.y, bubbles: true, cancelable: true })
+  rail().dispatchEvent(w1)
+  assert.equal(w1.defaultPrevented, true)
+  await settle()
+
+  const list1 = sortedBars()
+  const hovered1 = document.querySelector('.smcp-bar-hover')
+  assert.ok(hovered1 !== null, 'selection must survive wheel without pointermove at x=32px')
+  assert.notEqual(hovered1.dataset.key, targetSlot.dataset.key, 'reprojection shifts hover to newly aligned slot')
+  assert.equal(hovered1.dataset.key, list1[10].dataset.key)
+  assert.ok(Math.abs(barPx(hovered1) - 48) < 0.01)
+  assert.equal(document.querySelector('.smcp-tooltip-visible') !== null, true)
+  assert.equal(rail().getAttribute('aria-activedescendant'), hovered1.id)
+
+  // Synthetic wheel omitting clientX/clientY falls back to lastPointer cleanly.
+  const w2 = new window.WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true })
+  rail().dispatchEvent(w2)
+  assert.equal(w2.defaultPrevented, true)
+  await settle()
+
+  const list2 = sortedBars()
+  const hovered2 = document.querySelector('.smcp-bar-hover')
+  assert.ok(hovered2 !== null)
+  assert.equal(hovered2.dataset.key, list2[10].dataset.key)
+  assert.notEqual(hovered2.dataset.key, hovered1.dataset.key)
+  mockWidth()
+  rail().dispatchEvent(new window.MouseEvent('click', { clientX: x32, clientY: p.y, bubbles: true }))
+  assert.equal(clicks.at(-1), Number(hovered2.dataset.turn))
+}, false, { leadingHistory: 28, processCount: 3 })
+
+// Test 31: Top and bottom wheel boundaries stay idempotent without dropping active hover selection.
+await check('top and bottom wheel boundaries preserve hover selection and preventDefault', async ({ rail, bars, barPx, point, pointer, document, settle }) => {
+  const rectLeft = Number.parseFloat(rail().style.left)
+  const x32 = rectLeft + 32
+  const sortedBars = () => bars().sort((a, b) => Number.parseFloat(a.style.top) - Number.parseFloat(b.style.top))
+  // Bottom clamp check first (strip opens anchored at latest turns).
+  const lastBar = sortedBars().at(-1)
+  const pLast = point(lastBar)
+  await pointer(pLast.x, pLast.y)
+  await pointer(x32, pLast.y)
+  assert.equal(document.querySelector('.smcp-bar-hover')?.dataset.key, lastBar.dataset.key)
+  const wBottom = new window.WheelEvent('wheel', { deltaY: 100, clientX: x32, clientY: pLast.y, bubbles: true, cancelable: true })
+  rail().dispatchEvent(wBottom)
+  assert.equal(wBottom.defaultPrevented, true)
+  await settle()
+  assert.equal(document.querySelector('.smcp-bar-hover')?.dataset.key, lastBar.dataset.key)
+  assert.ok(Math.abs(barPx(document.querySelector('.smcp-bar-hover')) - 48) < 0.01)
+
+  // Scroll all the way to top boundary (turn:1 at slot 0).
+  for (let i = 0; i < 10; i++) {
+    rail().dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, clientX: x32, clientY: pLast.y, bubbles: true, cancelable: true }))
+  }
+  await settle()
+  const topBar = sortedBars()[0]
+  assert.equal(topBar.dataset.key, 'turn:1')
+  const pTop = point(topBar)
+  await pointer(pTop.x, pTop.y)
+  await pointer(x32, pTop.y)
+  const wTop = new window.WheelEvent('wheel', { deltaY: -100, clientX: x32, clientY: pTop.y, bubbles: true, cancelable: true })
+  rail().dispatchEvent(wTop)
+  assert.equal(wTop.defaultPrevented, true)
+  await settle()
+  assert.equal(document.querySelector('.smcp-bar-hover')?.dataset.key, 'turn:1')
+  assert.ok(Math.abs(barPx(document.querySelector('.smcp-bar-hover')) - 48) < 0.01)
+  assert.equal(document.querySelector('.smcp-tooltip-visible') !== null, true)
+}, false, { leadingHistory: 28, processCount: 3 })
+
+// Test 32: Blank margin (x=52px), unhovered x=30px, and Escape keep capture lease isolated.
+await check('blank margin and Escape stay isolated from wheel capture lease', async ({ rail, bars, point, pointer, press, document, settle }) => {
+  const rectLeft = Number.parseFloat(rail().style.left)
+  const sortedBars = () => bars().sort((a, b) => Number.parseFloat(a.style.top) - Number.parseFloat(b.style.top))
+  const midBar = sortedBars()[10]
+  const p = point(midBar)
+
+  // Unhovered pointer at x=30px (> base 10px + 3px) stays inert across wheel ticks.
+  await pointer(rectLeft + 30, p.y)
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+  rail().dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, clientX: rectLeft + 30, clientY: p.y, bubbles: true, cancelable: true }))
+  await settle()
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+  assert.equal(document.querySelector('.smcp-tooltip-visible'), null)
+
+  // Blank margin (x=52px > max 48px + 3px) stays inert even with active pointer.
+  await pointer(p.x, p.y)
+  assert.ok(document.querySelector('.smcp-bar-hover') !== null)
+  await pointer(rectLeft + 52, p.y)
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+  rail().dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, clientX: rectLeft + 52, clientY: p.y, bubbles: true, cancelable: true }))
+  await settle()
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+
+  // Hover then press Escape -> lease is cleared; wheeling at unhovered x=30px does not recapture.
+  await pointer(p.x, p.y)
+  await pointer(rectLeft + 30, p.y)
+  assert.ok(document.querySelector('.smcp-bar-hover') !== null)
+  await press('Escape')
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+  rail().dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, clientX: rectLeft + 30, clientY: p.y, bubbles: true, cancelable: true }))
+  await settle()
+  assert.equal(document.querySelector('.smcp-bar-hover'), null)
+}, false, { leadingHistory: 28, processCount: 3 })
+
 console.log(`${passed} total rail interaction tests passed including navigation retirement, loadThrough, zero-jump anchoring, and alpha.4 compatibility`)
 
 
