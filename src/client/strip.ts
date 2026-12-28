@@ -16,6 +16,8 @@ import type { RailSlot } from './rail-slots.ts'
 import { createNativeNavigation, findNavSurfaces } from './native-navigation.ts'
 import { createSemanticLanding } from './semantic-landing.ts'
 import { SEMANTIC_CSS, semanticLabel, landingFailure } from './semantic-style.ts'
+import { buildTooltipModel } from './tooltip.ts'
+import type { TooltipBodyVariant } from './tooltip.ts'
 import type { SmContextPianoKey } from './locales.ts'
 import type { PianoSelectedSessionSource } from './session-probe.tsx'
 import { syncPalette } from '../core/colors.ts'
@@ -125,13 +127,28 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   tooltip.className = 'smcp-tooltip'
   tooltip.id = `${prefix}preview`
   tooltip.setAttribute('role', 'tooltip')
+  const tooltipHeader = document.createElement('div')
+  tooltipHeader.className = 'smcp-tooltip-header'
+  const tooltipMeta = document.createElement('div')
+  tooltipMeta.className = 'smcp-tooltip-meta'
+  const swatch = document.createElement('span')
+  swatch.className = 'smcp-tooltip-swatch'
+  swatch.setAttribute('aria-hidden', 'true')
   const badge = document.createElement('span')
   badge.className = 'smcp-key-label'
+  const turnEl = document.createElement('span')
+  turnEl.className = 'smcp-tooltip-turn'
+  tooltipMeta.append(swatch, badge, turnEl)
+  const statusEl = document.createElement('span')
+  statusEl.className = 'smcp-tooltip-status'
+  tooltipHeader.append(tooltipMeta, statusEl)
   const title = document.createElement('div')
   title.className = 'smcp-tooltip-title'
   const body = document.createElement('div')
   body.className = 'smcp-tooltip-body'
-  tooltip.append(badge, title, body)
+  const hintEl = document.createElement('div')
+  hintEl.className = 'smcp-tooltip-hint'
+  tooltip.append(tooltipHeader, title, body, hintEl)
   const status = document.createElement('div')
   status.className = 'smcp-navigation-status'
   status.setAttribute('role', 'status')
@@ -230,11 +247,17 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   }
   let tooltipKey: string | null = null
   let tooltipPosition: string | null = null
+  let tooltipKind = ''
+  let tooltipUnloaded = ''
   let tooltipBadge = ''
+  let tooltipTurn = ''
+  let tooltipStatus = ''
   let tooltipTitle = ''
   let tooltipBody = ''
-  let cachedTooltipWidth = 400
-  let cachedTooltipHeight = 150
+  let tooltipBodyVariant: TooltipBodyVariant | '' = ''
+  let tooltipHint = ''
+  let cachedTooltipWidth = 560
+  let cachedTooltipHeight = 110
   const buttons = new Map<string, HTMLButtonElement>()
   const paintedWidths = new Map<string, number>()
   const perf = { renders: 0, readerSkips: 0, nodeRebuilds: 0, keyedSemanticUpdates: 0, itemRebuilds: 0, turnRebuilds: 0, domReconciles: 0, mappedAnchorRebuilds: 0, railProjections: 0, pointerFrames: 0, hitTests: 0, barWrites: 0 }
@@ -437,13 +460,21 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
     for (const key of collapsedKeys) if (!itemByKey.has(key)) collapsedKeys.delete(key)
     perf.mappedAnchorRebuilds++
   }
+  const sameStrings = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {
+    if (a === b) return true
+    if (a === undefined || b === undefined || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
   const segmentsEqual = (a: readonly KeyDescriptor[] | undefined, b: readonly KeyDescriptor[]): boolean => {
     if (a === undefined || a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) {
       const x = a[i], y = b[i]
       if (x.key !== y.key || x.anchorKey !== y.anchorKey || x.role !== y.role || x.kind !== y.kind
         || x.turn !== y.turn || x.folded !== y.folded || x.interactionState !== y.interactionState
-        || x.title !== y.title || x.preview !== y.preview) return false
+        || x.title !== y.title || x.preview !== y.preview
+        || x.questionHeader !== y.questionHeader || x.questionPrompt !== y.questionPrompt
+        || x.answerText !== y.answerText || !sameStrings(x.questionOptions, y.questionOptions)) return false
     }
     return true
   }
@@ -559,6 +590,10 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
         for (let i = firstSlot; i < railSlots.length && railSlots[i].start < rangeEnd; i++) {
           const slot = railSlots[i]
           slot.item = items[slot.sourceIndex]
+          const visibleIndex = i - windowSlotStart
+          if (visibleIndex >= 0 && visibleIndex < visibleSlots.length && visibleSlots[visibleIndex].sourceIndex === slot.sourceIndex) {
+            visibleSlots[visibleIndex].item = slot.item
+          }
         }
       }
     }
@@ -710,12 +745,25 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
       let textChanged = false
       if (contentChanged) {
         tooltipKey = previewIdentity
-        const nextBadge = collapsed ? collapsedCopy(focusedSlot.end - focusedSlot.start) : semanticLabel(focused, config.language)
-        const nextTitle = collapsed ? copy('turn', focused.turn) : focused.title
-        const nextBody = collapsed ? '' : focused.preview
-        if (tooltipBadge !== nextBadge) { tooltipBadge = nextBadge; badge.textContent = nextBadge; textChanged = true }
-        if (tooltipTitle !== nextTitle) { tooltipTitle = nextTitle; title.textContent = nextTitle; textChanged = true }
-        if (tooltipBody !== nextBody) { tooltipBody = nextBody; body.textContent = nextBody; textChanged = true }
+        const model = buildTooltipModel(focusedSlot, items, config.language, value => copy('turn', value))
+        const nextUnloaded = String(model.unloaded)
+        if (tooltipKind !== model.kind) { tooltipKind = model.kind; tooltip.dataset.kind = model.kind; textChanged = true }
+        if (tooltipUnloaded !== nextUnloaded) { tooltipUnloaded = nextUnloaded; tooltip.dataset.unloaded = nextUnloaded; textChanged = true }
+        if (tooltipBadge !== model.roleLabel) { tooltipBadge = model.roleLabel; badge.textContent = model.roleLabel; textChanged = true }
+        if (tooltipTurn !== model.turnLabel) { tooltipTurn = model.turnLabel; turnEl.textContent = model.turnLabel; textChanged = true }
+        if (tooltipStatus !== model.statusLabel) { tooltipStatus = model.statusLabel; statusEl.textContent = model.statusLabel; textChanged = true }
+        const statusHidden = model.statusLabel === ''
+        if (statusEl.hidden !== statusHidden) { statusEl.hidden = statusHidden; textChanged = true }
+        if (tooltipTitle !== model.heading) { tooltipTitle = model.heading; title.textContent = model.heading; textChanged = true }
+        const titleHidden = model.heading === ''
+        if (title.hidden !== titleHidden) { title.hidden = titleHidden; textChanged = true }
+        if (tooltipBody !== model.body) { tooltipBody = model.body; body.textContent = model.body; textChanged = true }
+        const bodyHidden = model.body === ''
+        if (body.hidden !== bodyHidden) { body.hidden = bodyHidden; textChanged = true }
+        if (tooltipBodyVariant !== model.bodyVariant) { tooltipBodyVariant = model.bodyVariant; body.dataset.variant = model.bodyVariant; textChanged = true }
+        if (tooltipHint !== model.hint) { tooltipHint = model.hint; hintEl.textContent = model.hint; textChanged = true }
+        const hintHidden = model.hint === ''
+        if (hintEl.hidden !== hintHidden) { hintEl.hidden = hintHidden; textChanged = true }
       }
       const nextTooltipPosition = `${left}:${width}:${top}:${visiblePositions[focusIndex]}`
       if (previewChanged || textChanged || (pending & DIRTY_LAYOUT) !== 0 || tooltipPosition !== nextTooltipPosition) {
@@ -723,8 +771,9 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
         const previewWidth = cachedTooltipWidth
         const previewHeight = cachedTooltipHeight
         const rootHeight = areaHeight
+        const anchorOffset = Math.min(44, Math.max(24, Math.round(previewHeight * 0.42)))
         const nextLeft = `${Math.max(8, Math.min(left + 64, width - previewWidth - 8))}px`
-        const nextTop = `${Math.max(8, Math.min(top + visiblePositions[focusIndex] - 48, rootHeight - previewHeight - 8))}px`
+        const nextTop = `${Math.max(8, Math.min(top + visiblePositions[focusIndex] - anchorOffset, rootHeight - previewHeight - 8))}px`
         if (tooltip.style.left !== nextLeft) tooltip.style.left = nextLeft
         if (tooltip.style.top !== nextTop) tooltip.style.top = nextTop
       }
@@ -1616,9 +1665,11 @@ function mount(ctx: ClientContext, flow: HTMLElement, t: Translate<SmContextPian
   const selectedStop = selection.subscribe(() => { retries = 0; bind() })
   let appliedSettings = settings.getSnapshot()
   syncPalette(strip.style, appliedSettings)
+  syncPalette(tooltip.style, appliedSettings)
   const settingsStop = settings.subscribe(() => {
     const next = settings.getSnapshot()
     syncPalette(strip.style, next, appliedSettings)
+    syncPalette(tooltip.style, next, appliedSettings)
     let flags = 0
     if (next.language !== appliedSettings.language) flags |= DIRTY_NODES | DIRTY_TURNS | DIRTY_ITEMS | DIRTY_LAYOUT | DIRTY_VIEW
     if (next.keyHeight !== appliedSettings.keyHeight || next.keyGap !== appliedSettings.keyGap || next.maxVisible !== appliedSettings.maxVisible) flags |= DIRTY_LAYOUT | DIRTY_VIEW

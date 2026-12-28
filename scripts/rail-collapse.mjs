@@ -177,7 +177,12 @@ await check('hover changes only feedback and wave, never expands or navigates', 
   const projections = globalThis.__smcpDebug.perf.railProjections
   const p = point(collapsed()); await pointer(p.x, p.y)
   assert.equal(bars().length, 4); assert.ok(Math.abs(barPx(collapsed()) - 48) < 0.01)
-  assert.match(document.querySelector('.smcp-tooltip').textContent, /AI · Process output \(7 segments\) · Click to expand and jump to first/)
+  const tipText = document.querySelector('.smcp-tooltip').textContent
+  assert.match(tipText, /AI · Process output/)
+  assert.match(tipText, /7 segments/)
+  assert.match(tipText, /Process 1: examining the task/)
+  assert.match(tipText, /… 4 more segments/)
+  assert.match(tipText, /Click to expand and jump to first/)
   const history = bars().find(b => b.dataset.key === 'turn:2')
   assert.ok(Math.abs(barPx(history) - (10 + 38 * Math.exp(-1 / (2 * 1.35 ** 2)))) < 0.01, 'wave follows adjacent displayed keys')
   assert.deepEqual(clicks, [])

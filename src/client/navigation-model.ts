@@ -17,6 +17,13 @@ export interface PianoItem {
   interactionState?: KeyDescriptor['interactionState']
   /** Process prose is folded in Chat; nearby-reader protection does not apply. */
   folded?: boolean
+  /** Structured interaction fields for hover preview rendering. */
+  questionHeader?: string
+  questionPrompt?: string
+  questionOptions?: readonly string[]
+  answerText?: string
+  /** True when an outline/turn item has real user prompt text rather than a turn-number fallback. */
+  hasPrompt?: boolean
   anchorKey: string | null
 }
 const validNumber = (value: unknown): value is number => typeof value === 'number'
@@ -48,6 +55,7 @@ export function buildPianoItemsForTurn(
   const children = turn.anchor.kind === 'loaded' ? segments.filter(segment => segment.turn === turn.turn) : []
   if (children.length === 0) return [{
     key: `turn:${turn.turn}`, turn: turn.turn, title: turn.prompt || label(turn.turn), preview: turn.response, role: 'turn',
+    hasPrompt: turn.prompt.trim() !== '',
     anchorKey: turn.anchor.kind === 'loaded' ? turn.anchor.key : null,
   }]
   return children.map((segment, index) => ({
@@ -55,6 +63,10 @@ export function buildPianoItemsForTurn(
     turn: turn.turn, title: segment.title, preview: segment.preview, role: segment.role,
     anchorKey: segment.anchorKey, kind: segment.kind, interactionState: segment.interactionState,
     ...(segment.folded === true ? { folded: true } : {}),
+    ...(segment.questionHeader !== undefined ? { questionHeader: segment.questionHeader } : {}),
+    ...(segment.questionPrompt !== undefined ? { questionPrompt: segment.questionPrompt } : {}),
+    ...(segment.questionOptions !== undefined ? { questionOptions: segment.questionOptions } : {}),
+    ...(segment.answerText !== undefined ? { answerText: segment.answerText } : {}),
   }))
 }
 

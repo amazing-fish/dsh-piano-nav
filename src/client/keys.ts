@@ -15,6 +15,11 @@ export interface KeyDescriptor {
   interactionState?: 'pending' | 'answered' | 'unanswered' | 'error'
   /** Source visibility hint for process prose; mounted disclosure state takes precedence. */
   folded?: boolean
+  /** Structured interaction fields for hover preview rendering without string re-parsing. */
+  questionHeader?: string
+  questionPrompt?: string
+  questionOptions?: readonly string[]
+  answerText?: string
 }
 
 const PREVIEW_LIMIT = 520
