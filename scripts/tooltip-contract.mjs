@@ -54,6 +54,16 @@ test('explicit Markdown heading splits cleanly into heading and body with zero d
   assert.equal(model.bodyVariant, 'secondary')
   assert.equal(model.body, '已完成 tooltip.ts 抽离并移除重复标题。\n第二行说明。')
   assert.ok(!model.body.includes('修复方案总结'))
+
+  const csharp = { key: 'f1b', turn: 5, role: 'assistant', kind: 'final', title: 'Learn C#', preview: '## Learn C#\n类型安全说明。', anchorKey: 'f1b' }
+  const mCsharp = buildTooltipModel(slotFor(csharp), [csharp], 'zh', zhTurn)
+  assert.equal(mCsharp.heading, 'Learn C#')
+  assert.equal(mCsharp.body, '类型安全说明。')
+
+  const closed = { key: 'f1c', turn: 5, role: 'assistant', kind: 'final', title: 'F# 笔记', preview: '## F# 笔记 ##\n正文内容。', anchorKey: 'f1c' }
+  const mClosed = buildTooltipModel(slotFor(closed), [closed], 'zh', zhTurn)
+  assert.equal(mClosed.heading, 'F# 笔记')
+  assert.equal(mClosed.body, '正文内容。')
 })
 
 test('heading-only message without subsequent body does not emit an empty split', () => {
