@@ -164,7 +164,8 @@ try {
     assert.ok((await history.getAttribute('aria-label')).endsWith(`: ${expected}`), 'cached empty-prompt history title follows the selected language')
     const box = await history.boundingBox(); await page.mouse.move(box.x + 1, box.y + 1)
     await page.waitForFunction(() => document.querySelector('.smcp-tooltip').classList.contains('smcp-tooltip-visible'))
-    assert.equal(await page.locator('.smcp-tooltip-title').innerText(), expected)
+    assert.equal(await page.locator('.smcp-tooltip-turn').innerText(), expected)
+    assert.equal(await page.locator('.smcp-tooltip-title').isHidden(), true)
   }
   results.push('three languages share the same semantic controls')
   await page.getByRole('button', { name: 'Restore defaults', exact: true }).click()

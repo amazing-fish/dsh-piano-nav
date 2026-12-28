@@ -36,7 +36,7 @@ const snapshot = page => page.evaluate(() => {
     selectedId: selected?.id ?? null,
     selectedTurn: selected ? Number(selected.dataset.turn) : null,
     described: rail.getAttribute('aria-activedescendant'),
-    preview: document.querySelector('.smcp-tooltip-title')?.textContent ?? '',
+    preview: document.querySelector('.smcp-tooltip')?.textContent ?? '',
     visible: !!document.querySelector('.smcp-tooltip-visible'),
     perf: { ...window.__smcpDebug.perf },
     clicks: [...window.railFixture.clicks],

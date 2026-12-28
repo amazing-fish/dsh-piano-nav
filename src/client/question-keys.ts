@@ -191,16 +191,25 @@ export function buildQuestionKeys(
         : answered ? 'answered' : 'unanswered'
       if (diagnostic) { diagnostic[interactionState]++; diagnostic.questionKeys++; if (answered) diagnostic.answerKeys++ }
       const base = `question:${encodeURIComponent(callId)}:${encodeURIComponent(id)}`
-      const options = Array.isArray(question.options) ? question.options.flatMap(value => {
-        const label = text(object(value)?.label); return label !== '' ? [label] : []
-      }).join(' / ') : ''
+      const header = text(question.header).trim()
+      const optionLabels = Array.isArray(question.options) ? question.options.flatMap(value => {
+        const label = text(object(value)?.label).trim(); return label !== '' ? [label] : []
+      }) : []
+      const options = optionLabels.join(' / ')
+      const headerField = header !== '' ? { questionHeader: bounded(header, 40) } : {}
       output.push({
         key: base, anchorKey: `call:${callId}`, turn, role: 'assistant', kind: 'question', interactionState,
         title: bounded(prompt, 140), preview: bounded(prompt + (options !== '' ? `\n${options}` : ''), 520),
+        ...headerField,
+        questionPrompt: bounded(prompt, 520),
+        ...(optionLabels.length > 0 ? { questionOptions: optionLabels.map(label => bounded(label, 60)) } : {}),
       })
       if (answered) output.push({
         key: `${base}:answer`, anchorKey: `call:${callId}`, turn, role: 'user', kind: 'answer', interactionState: 'answered',
         title: bounded(answerText, 140), preview: bounded(`${prompt}\n${answerText}`, 520),
+        ...headerField,
+        questionPrompt: bounded(prompt, 240),
+        answerText: bounded(answerText, 520),
       })
     }
     if (diagnostic && output.length === previousLength) diagnostic.invalidQuestions++

@@ -28,6 +28,7 @@ jobs:
           node --experimental-strip-types scripts/navigation-contract.mjs
           node --experimental-strip-types scripts/full-history-contract.mjs
           node --experimental-strip-types scripts/semantic-contract.mjs
+          node --experimental-strip-types scripts/tooltip-contract.mjs
           node --experimental-strip-types scripts/wheel-browse.mjs
       - name: Record the original master push release intent
         if: github.event_name == 'push'

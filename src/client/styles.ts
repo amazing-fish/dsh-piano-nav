@@ -53,8 +53,8 @@ const CSS = `
   z-index: 30;
   box-sizing: border-box;
   width: min(560px, calc(100vw - 32px));
-  max-height: 224px;
-  padding: 15px 16px 16px;
+  max-height: 248px;
+  padding: 13px 16px 14px;
   overflow: hidden;
   contain: layout style;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .11));
@@ -69,25 +69,78 @@ const CSS = `
   transform: translateX(-5px);
   transition: opacity 90ms ease, transform 110ms cubic-bezier(.2, .8, .2, 1), visibility 0s linear 110ms;
 }
+.smcp-tooltip [hidden] { display: none !important; }
 .smcp-tooltip-visible {
   opacity: 1;
   visibility: visible;
   transform: translateX(0);
   transition-delay: 0s;
 }
+.smcp-tooltip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  min-width: 0;
+}
+.smcp-tooltip-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary, #61666b);
+}
+.smcp-tooltip-swatch {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--smcp-key, #8a8a8a);
+}
+.smcp-tooltip[data-kind="question"] .smcp-tooltip-swatch,
+.smcp-tooltip[data-kind="answer"] .smcp-tooltip-swatch {
+  border-radius: 1.5px;
+}
+.smcp-tooltip[data-unloaded="true"] .smcp-tooltip-swatch {
+  background: transparent;
+  border: 1.5px solid var(--smcp-key, #202124);
+}
+.smcp-tooltip-turn {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary, #81858c);
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.smcp-tooltip-status {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-module-platform, rgb(245, 246, 247));
+  color: var(--dsw-alias-label-secondary, #61666b);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+}
 .smcp-tooltip-title {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
   color: var(--dsw-alias-label-primary, #202124);
   font-size: 14px;
-  font-weight: 400;
+  font-weight: 500;
   line-height: 21px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .smcp-tooltip-body {
   display: -webkit-box;
-  margin-top: 8px;
+  margin-top: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary, #73757a);
   font-size: 13px;
@@ -95,7 +148,32 @@ const CSS = `
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 7;
+  -webkit-line-clamp: 4;
+}
+.smcp-tooltip-title:not([hidden]) + .smcp-tooltip-body {
+  margin-top: 6px;
+}
+.smcp-tooltip-body[data-variant="prose"] {
+  color: var(--dsw-alias-label-primary, #202124);
+  font-size: 13.5px;
+  line-height: 21px;
+  -webkit-line-clamp: 6;
+}
+.smcp-tooltip-body[data-variant="list"] {
+  font-size: 12.5px;
+  line-height: 19px;
+  -webkit-line-clamp: 4;
+}
+.smcp-tooltip-hint {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .08));
+  color: var(--dsw-alias-label-tertiary, #81858c);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .smcp-settings-page {
   box-sizing: border-box;
