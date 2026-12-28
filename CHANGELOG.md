@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0 — 2026-12-28
+
+- Redesign Piano hover preview cards with deduplication, structured 7-kind layouts, and plain-text Markdown cleanup (#98, Refs #97):
+  - Rebuild `src/client/tooltip.ts` as the single pure view-model projection (`buildTooltipModel`, `normalizePreviewText`), keeping width at `min(560px, calc(100vw - 32px))` and neutral light/dark surfaces while splitting explicit Markdown `#` headings only (per CommonMark §4.2, preserving trailing identifiers like `C#`/`F#`) and rendering single-line, long single-paragraph, and multi-paragraph prose as one continuous block with zero duplication.
+  - Structure all 7 key kinds: empty-prompt history turns no longer repeat the turn label and show `Unloaded` status + click-to-load hint; `question`/`answer` surface `question.header` with orthogonal prompt/options and answer/context slots; collapsed process groups summarize the first 2–3 segments plus remaining count and expand hint.
+  - Add a semantic Meta Header (key-matched swatch synced via `syncPalette(tooltip.style, ...)`, role label, turn number, and DSH `Tag`-style status/count pill), hide empty slots, adapt vertical anchor offset to tooltip height, and clean high-frequency Markdown noise (repeated blank lines, table dividers/rows, bold/underline/inline code, fenced code blocks, links/images, and localized `[image]`/`[file]`) without `innerHTML`.
+  - Sync `visibleSlots[visibleIndex].item` alongside `railSlots[i].item` in `replaceTurnItems` so streaming tooltips and `aria-label`s never read stale snapshots, add `scripts/tooltip-contract.mjs` (also wired into CI), and update `scripts/rail-collapse.mjs`, `scripts/settings-browser.mjs`, and `scripts/wheel-browser.mjs`.
+
 ## 1.6.0 — 2026-12-07
 
 - Preserve Piano hover selection, wave peak, tooltip preview, and post-wheel clickability across wheel scrolling (#95, Refs #94):
